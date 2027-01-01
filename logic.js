@@ -131,6 +131,8 @@ export const normalize = (raw) => {
   const s = (v) => String(v ?? '');
   const isDay = (k) => /^\d{4}-\d{2}-\d{2}$/.test(k);
   const food = (x) => ({ name: s(x.name), kcal: n(x.kcal), p: n(x.p), c: n(x.c), f: n(x.f), portion: n(x.portion) || 100, unit: x.unit === 'ml' ? 'ml' : 'g' });
+  const piece = (x) => (x && typeof x === 'object' && Number(x.g) > 0 && Number(x.n) > 0
+    ? { piece: { one: s(x.one), many: s(x.many), size: s(x.size), g: Number(x.g), n: Number(x.n) } } : {});
   const workout = (w) => ({
     id: s(w.id), start: n(w.start), end: opt(w.end),
     exercises: arr(w.exercises).map((e) => ({ name: s(e.name), sets: arr(e.sets).map((x) => ({ kg: opt(x.kg), reps: opt(x.reps), done: !!x.done })) })),
@@ -147,7 +149,7 @@ export const normalize = (raw) => {
       ? { type: G.type, startKg: Number(G.startKg), startDate: G.startDate, targetKg: G.type === 'hold' ? null : Number(G.targetKg), targetDate: G.type === 'hold' ? null : G.targetDate, rate: n(G.rate) } : null,
     goals: raw.goals && typeof raw.goals === 'object' ? Object.fromEntries(NUTRIENTS.map((k) => [k, n(raw.goals[k])])) : null,
     log: Object.fromEntries(Object.entries(obj(raw.log)).filter(([k]) => isDay(k)).map(([k, v]) =>
-      [k, arr(v).filter((e) => e.food).map((e) => ({ id: s(e.id), meal: n(e.meal) % 4, food: food(e.food), amount: n(e.amount) }))])),
+      [k, arr(v).filter((e) => e.food).map((e) => ({ id: s(e.id), meal: n(e.meal) % 4, food: food(e.food), amount: n(e.amount), ...piece(e.piece) }))])),
     customFoods: arr(raw.customFoods).map(food),
     shopping: arr(raw.shopping).map((x) => ({ id: s(x.id), name: s(x.name), qty: opt(x.qty), unit: s(x.unit), aisle: AISLES.includes(x.aisle) ? x.aisle : 'Sonstiges', done: !!x.done })),
     workouts: arr(raw.workouts).map(workout),
@@ -155,4 +157,57 @@ export const normalize = (raw) => {
     customExercises: (Array.isArray(raw.customExercises) ? raw.customExercises : []).map(s),
     weights: Object.fromEntries(Object.entries(obj(raw.weights)).filter(([k, v]) => isDay(k) && Number(v) > 0).map(([k, v]) => [k, Number(v)])),
   };
+};
+
+/* ---------- Portionen ---------- */
+export const FRACTIONS = [[1 / 4, '¼'], [1 / 3, '⅓'], [1 / 2, '½'], [2 / 3, '⅔'], [3 / 4, '¾']];
+
+// 1.5 -> "1½", 0.3333 -> "⅓"
+export const fracText = (n) => {
+  const whole = Math.floor(n + 0.005), part = n - whole;
+  if (Math.abs(part) < 0.005) return fmt(whole);
+  const f = FRACTIONS.find(([v]) => Math.abs(v - part) < 0.005);
+  return f ? `${whole || ''}${f[1]}` : fmt(n, 2);
+};
+
+export const pieceGrams = (p) => Math.round(p.g * p.n * 10) / 10;
+
+export const pieceText = (p) =>
+  `${fracText(p.n)} ${p.n > 1.005 ? p.many : p.one}${p.size && p.size !== 'mittel' ? ` (${p.size})` : ''}`;
+
+export const amountText = (e) => {
+  const grams = `${fmt(e.amount, 1)} ${e.food.unit}`;
+  return e.piece ? `${pieceText(e.piece)} · ${grams}` : grams;
+};
+
+/* ---------- Vorschläge ---------- */
+// Häufig: an mindestens 2 Tagen in dieser Mahlzeit gegessen (letzte 60 Tage), Neueres zählt mehr.
+// Zuletzt: die neuesten übrigen Lebensmittel aus allen Mahlzeiten. Jeweils mit der letzten Menge.
+export const suggestions = (log, meal, key, maxOften = 5, maxRecent = 8) => {
+  const often = new Map(), recent = new Map(), from = shiftKey(key, -60);
+  for (const k of Object.keys(log).filter((x) => x <= key).sort().reverse()) {
+    const age = (parseKey(key) - parseKey(k)) / 86400000, seen = new Set();
+    for (const e of [...log[k]].reverse()) {
+      const { name } = e.food;
+      if (!recent.has(name)) recent.set(name, e);
+      if (e.meal !== meal || k < from || seen.has(name)) continue;
+      seen.add(name);
+      const o = often.get(name) || { entry: e, days: 0, score: 0 };
+      o.days += 1; o.score += 0.5 ** (age / 21);
+      often.set(name, o);
+    }
+  }
+  const top = [...often.values()].filter((o) => o.days >= 2).sort((a, b) => b.score - a.score).slice(0, maxOften).map((o) => o.entry);
+  const names = new Set(top.map((e) => e.food.name));
+  const used = [...recent.values()];
+  return { often: top, recent: used.filter((e) => !names.has(e.food.name)).slice(0, maxRecent), used };
+};
+
+// Treffergüte: 0 = ganzes Wort am Anfang, 1 = Namensanfang, 2 = Wortanfang, 3 = irgendwo, 9 = kein Treffer
+export const searchRank = (name, words) => {
+  const n = name.toLowerCase(), parts = n.split(/[\s,-]+/);
+  if (!words.every((w) => n.includes(w))) return 9;
+  if (parts[0] === words[0]) return 0;
+  if (n.startsWith(words[0])) return 1;
+  return parts.some((p) => p.startsWith(words[0])) ? 2 : 3;
 };

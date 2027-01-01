@@ -27,3 +27,37 @@ const RAW = [
 export const FOODS = RAW.map(([name, kcal, p, c, f, portion, unit = 'g']) => ({ name, kcal, p, c, f, portion, unit }));
 
 export const EXERCISES = ['Kniebeuge', 'Kreuzheben', 'Bankdrücken', 'Schrägbankdrücken', 'Schulterdrücken', 'Klimmzüge', 'Latzug', 'Rudern', 'Beinpresse', 'Beinbeuger', 'Beinstrecker', 'Hip Thrust', 'Ausfallschritte', 'Dips', 'Seitheben', 'Bizepscurls', 'Trizepsdrücken', 'Wadenheben', 'Liegestütze', 'Face Pulls'];
+
+// Stückmaße: [Einzahl, Mehrzahl, Gramm bzw. ml essbarer Anteil, Größe]. Durchschnittswerte.
+const sizes = (one, many, small, medium, large, names = ['klein', 'mittel', 'groß']) =>
+  [small, medium, large].map((g, i) => [one, many, g, names[i]]);
+const spoon = (tl, el) => [...(tl ? [['TL', 'TL', tl]] : []), ['EL', 'EL', el]];
+const PIECES = {
+  'Apfel': sizes('Apfel', 'Äpfel', 110, 150, 200), 'Banane': sizes('Banane', 'Bananen', 90, 120, 150),
+  'Orange': sizes('Orange', 'Orangen', 110, 150, 200), 'Avocado': sizes('Avocado', 'Avocados', 100, 140, 200),
+  'Beeren, gemischt': [['Handvoll', 'Handvoll', 60], ['Schale', 'Schalen', 125]], 'Trauben': [['Handvoll', 'Handvoll', 80], ['Traube', 'Trauben', 5]],
+  'Tomate': sizes('Tomate', 'Tomaten', 70, 100, 150), 'Gurke': [['Salatgurke', 'Salatgurken', 400], ['Minigurke', 'Minigurken', 100]],
+  'Paprika, rot': sizes('Paprika', 'Paprika', 110, 150, 200), 'Karotte': sizes('Karotte', 'Karotten', 60, 90, 130),
+  'Zucchini': sizes('Zucchini', 'Zucchini', 150, 200, 300), 'Zwiebel': sizes('Zwiebel', 'Zwiebeln', 40, 60, 100),
+  'Champignons': [['Champignon', 'Champignons', 15]], 'Brokkoli': [['Kopf', 'Köpfe', 350], ['Portion', 'Portionen', 200]],
+  'Kartoffeln, gekocht': sizes('Kartoffel', 'Kartoffeln', 60, 90, 150), 'Süßkartoffel, gekocht': sizes('Süßkartoffel', 'Süßkartoffeln', 150, 250, 350),
+  'Haferflocken': [['Portion', 'Portionen', 60], ['EL', 'EL', 10]],
+  'Vollkornbrot': [['Scheibe', 'Scheiben', 50]], 'Brötchen': [['Brötchen', 'Brötchen', 60]], 'Toastbrot': [['Scheibe', 'Scheiben', 30]], 'Tortilla-Wrap': [['Wrap', 'Wraps', 60]],
+  'Hähnchenbrust, roh': [['Filet', 'Filets', 150]], 'Hähnchenbrust, gebraten': [['Filet', 'Filets', 130]], 'Putenbrust, roh': [['Schnitzel', 'Schnitzel', 150]],
+  'Rindersteak, roh': [['Steak', 'Steaks', 200]], 'Lachs, roh': [['Filet', 'Filets', 125]], 'Kochschinken': [['Scheibe', 'Scheiben', 20]],
+  'Thunfisch im eigenen Saft': [['Dose', 'Dosen', 130]], 'Ei': sizes('Ei', 'Eier', 45, 52, 60, ['S', 'M', 'L']),
+  'Magerquark': [['Becher', 'Becher', 250], ['EL', 'EL', 30]], 'Skyr natur': [['Portion', 'Portionen', 150], ['EL', 'EL', 30]],
+  'Naturjoghurt 3,5 %': [['Becher', 'Becher', 150], ['EL', 'EL', 25]], 'Griechischer Joghurt 10 %': [['Becher', 'Becher', 150], ['EL', 'EL', 30]], 'Hüttenkäse': [['Becher', 'Becher', 200], ['EL', 'EL', 30]],
+  'Milch 1,5 %': [['Glas', 'Gläser', 200]], 'Milch 3,5 %': [['Glas', 'Gläser', 200]], 'Haferdrink': [['Glas', 'Gläser', 200]], 'Orangensaft': [['Glas', 'Gläser', 200]],
+  'Cola': [['Dose', 'Dosen', 330], ['Glas', 'Gläser', 200]], 'Bier, Pils': [['Flasche', 'Flaschen', 500], ['kleine Flasche', 'kleine Flaschen', 330]], 'Kaffee, schwarz': [['Tasse', 'Tassen', 200]],
+  'Gouda': [['Scheibe', 'Scheiben', 30]], 'Mozzarella': [['Kugel', 'Kugeln', 125]], 'Feta': [['Packung', 'Packungen', 200]], 'Tofu natur': [['Block', 'Blöcke', 200]],
+  'Butter': spoon(5, 12), 'Erdnussmus': spoon(8, 20), 'Olivenöl': spoon(4, 12), 'Honig': spoon(8, 20),
+  'Mandeln': [['Handvoll', 'Handvoll', 25], ['Mandel', 'Mandeln', 1.2]], 'Walnüsse': [['Handvoll', 'Handvoll', 25], ['Walnuss', 'Walnüsse', 5]],
+  'Zartbitterschokolade': [['Rippe', 'Rippen', 20], ['Tafel', 'Tafeln', 100]], 'Whey-Proteinpulver': [['Messlöffel', 'Messlöffel', 30]],
+  'Kichererbsen, Dose': [['Dose', 'Dosen', 240]], 'Kidneybohnen, Dose': [['Dose', 'Dosen', 250]], 'Tomaten, passiert': [['Packung', 'Packungen', 500]],
+};
+export const PIECE_NAMES = Object.keys(PIECES);
+export const measuresOf = (food) => (Object.hasOwn(PIECES, food.name) ? PIECES[food.name] : [['Portion', 'Portionen', food.portion]])
+  .map(([one, many, g, size = '']) => ({ one, many, g, size }));
+// Bei drei Größen ist „mittel“ bzw. „M“ der Normalfall.
+export const defaultMeasure = (list) => list.find((m) => m.size === 'mittel' || m.size === 'M') || list[0];

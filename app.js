@@ -1,5 +1,5 @@
 import * as L from './logic.js';
-import { FOODS, EXERCISES } from './foods.js';
+import { FOODS, EXERCISES, measuresOf, defaultMeasure } from './foods.js';
 import * as P from './plan.js';
 
 const { fmt } = L;
@@ -16,7 +16,7 @@ const PATHS = {
   einkauf: 'M3 4h2l2.5 11h10L20 7H6M9 20h.01M17 20h.01',
   training: 'M7 7v10M17 7v10M4 9.5v5M20 9.5v5M7 12h10',
   gewicht: 'M4 4h16v16H4zM8 11a4 4 0 0 1 8 0zM12 11l1.5-2',
-  plus: 'M12 5v14M5 12h14', check: 'M5 12.5l4.5 4.5L19 7.5', x: 'M6 6l12 12M18 6L6 18',
+  plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', check: 'M5 12.5l4.5 4.5L19 7.5', x: 'M6 6l12 12M18 6L6 18',
   left: 'M15 5l-7 7 7 7', right: 'M9 5l7 7-7 7',
   warn: 'M12 5v9M12 18.5h.01',
   gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
@@ -46,6 +46,7 @@ const commit = () => { save(); render(); };
 let toastTimer;
 function toast(msg, undo) {
   toastEl.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button>Rückgängig</button>' : ''}`;
+  (sheet.open ? sheet : document.body).append(toastEl); // über einem offenen Blatt sichtbar und bedienbar
   toastEl.hidden = false;
   if (undo) $('button', toastEl).onclick = () => { toastEl.hidden = true; undo(); };
   clearTimeout(toastTimer);
@@ -117,7 +118,7 @@ function viewEssen() {
       ${iconBtn('addFood', 'plus', `Zu ${name} hinzufügen`, `data-meal="${i}"`)}</div>
       ${canCopy ? `<button class="btn text" data-act="copyMeal" data-meal="${i}">Vom Vortag übernehmen</button>` : ''}
       <ul class="list">${list.map((e) => `<li><button class="entry" data-act="editEntry" data-id="${esc(e.id)}">
-        <span>${esc(e.food.name)}<small class="num">${fmt(e.amount, 1)} ${e.food.unit}</small></span>
+        <span>${esc(e.food.name)}<small class="num">${esc(L.amountText(e))}</small></span>
         <span class="num">${fmt(L.nutritionFor(e.food, e.amount).kcal)} kcal</span></button></li>`).join('')}</ul></section>`;
   }).join('');
 }
@@ -237,46 +238,82 @@ function openSheet(title, body, tall) {
   if (!sheet.open) sheet.showModal();
 }
 const closeSheet = () => sheet.close();
+sheet.addEventListener('close', () => document.body.append(toastEl));
 
+// Treffer: { food } oder, wenn schon einmal gegessen, zusätzlich { amount, piece } vom letzten Mal.
 function foodResults(q) {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const recent = new Map(); // zuletzt gegessen, mit der zuletzt genutzten Menge
-  for (const k of Object.keys(state.log).sort().reverse()) {
-    for (const e of [...state.log[k]].reverse()) if (!recent.has(e.food.name)) recent.set(e.food.name, { ...e.food, portion: e.amount });
-  }
-  const all = new Map([...state.customFoods, ...FOODS].reverse().map((f) => [f.name, f]));
-  const ordered = [...recent.values(), ...[...all.values()].reverse().filter((f) => !recent.has(f.name))];
-  const hits = ordered.filter((f) => words.every((w) => f.name.toLowerCase().includes(w)));
-  pick.hits = hits.slice(0, 60);
-  return pick.hits.length ? pick.hits.map((f, i) => `<li><button class="entry" data-act="chooseFood" data-i="${i}"><span>${esc(f.name)}<small class="num">${fmt(f.p, 1)} g Eiweiß</small></span>
-    <span class="num muted small">${fmt(f.kcal)} kcal / 100 ${f.unit}</span></button></li>`).join('')
-    : `<li><p class="muted" style="padding:16px 0">Nichts gefunden für „${esc(q)}“. Lege es mit den Werten von der Packung selbst an.</p></li>`;
+  const all = new Map([...FOODS, ...state.customFoods].map((f) => [f.name, f])); // eigene überschreiben gleichnamige
+  const { often, recent, used } = L.suggestions(state.log, pick.meal, day);
+  const again = (e) => ({ food: all.get(e.food.name) || e.food, amount: e.amount, piece: e.piece });
+  const usedNames = new Set(used.map((e) => e.food.name));
+  const plain = (skip) => [...state.customFoods, ...FOODS.filter((f) => all.get(f.name) === f)].filter((f) => !skip.has(f.name)).map((food) => ({ food }));
+  const groups = words.length
+    ? [['', [...used.map(again), ...plain(usedNames)]
+      .map((h) => ({ ...h, rank: L.searchRank(h.food.name, words) })).filter((h) => h.rank < 9).sort((x, y) => x.rank - y.rank).slice(0, 60)]]
+    : [[`Häufig: ${MEALS[pick.meal]}`, often.map(again)], ['Zuletzt verwendet', recent.map(again)], [used.length ? 'Alle Lebensmittel' : '', plain(new Set())]];
+  pick.hits = groups.flatMap(([, h]) => h);
+  if (!pick.hits.length) return `<p class="muted" style="padding:16px 4px">Nichts gefunden für „${esc(q)}“. Lege es mit den Werten von der Packung selbst an.</p>`;
+  let i = -1;
+  return groups.filter(([, h]) => h.length).map(([title, hits]) => `${title ? `<h3 class="aisle">${title}</h3>` : ''}<ul class="list results">${hits.map((h) => {
+    i++;
+    const { food } = h;
+    return h.amount ? `<li><button class="entry" data-act="chooseFood" data-i="${i}"><span>${esc(food.name)}<small class="num">${esc(L.amountText(h))}</small></span>
+      <span class="num muted small">${fmt(L.nutritionFor(food, h.amount).kcal)} kcal</span></button>${iconBtn('quickAdd', 'plus', `${food.name}, ${L.amountText(h)}, direkt hinzufügen`, `data-i="${i}"`)}</li>`
+      : `<li><button class="entry" data-act="chooseFood" data-i="${i}"><span>${esc(food.name)}<small class="num">${fmt(food.p, 1)} g Eiweiß</small></span>
+      <span class="num muted small">${fmt(food.kcal)} kcal / 100 ${food.unit}</span></button></li>`;
+  }).join('')}</ul>`).join('');
 }
 function searchSheet(q = '') {
   openSheet(MEALS[pick.meal], `<input type="search" id="q" aria-label="Lebensmittel suchen" placeholder="Lebensmittel suchen" autocomplete="off" value="${esc(q)}">
-    <ul class="list results" id="res">${foodResults(q)}</ul><button class="btn quiet wide" data-act="newFood">${ic('plus')}Eigenes Lebensmittel</button>`, true);
-  $('#q').focus();
+    <div id="res">${foodResults(q)}</div><button class="btn quiet wide" data-act="newFood">${ic('plus')}Eigenes Lebensmittel</button>`, true);
+  // Gibt es Vorschläge, soll die Tastatur sie nicht verdecken.
+  if (!pick.hits[0]?.amount) $('#q').focus();
 }
 function facts(food, amount) {
   const n = L.nutritionFor(food, amount > 0 ? amount : 0);
   return `<div><span class="small muted">kcal</span><strong>${fmt(n.kcal)}</strong></div>` + [['p', 'Eiweiß'], ['c', 'Kohlenh.'], ['f', 'Fett']].map(([k, t]) => `<div><span class="small muted"><i class="dot" style="--col:var(--${k})"></i>${t}</span><strong>${fmt(n[k], 1)} g</strong></div>`).join('');
 }
+// Menge als Gramm oder Stück; beides bleibt gekoppelt. pick.piece ist leer, sobald Gramm getippt werden.
+function pieceBox() {
+  const list = pick.measures, p = pick.piece, cur = p && list.findIndex((m) => m.one === p.one && m.size === p.size);
+  const label = (m) => `${m.size ? m.size[0].toUpperCase() + m.size.slice(1) : m.one[0].toUpperCase() + m.one.slice(1)}<small>${fmt(m.g, 1)} ${pick.food.unit}</small>`;
+  return `<div class="chips">${list.map((m, i) => `<button type="button" data-act="measure" data-i="${i}" aria-pressed="${cur === i}">${label(m)}</button>`).join('')}</div>
+    <div class="stepper"><button type="button" data-act="step" data-d="-1" aria-label="Eins weniger" ${p && p.n > 1.005 ? '' : 'disabled'}>${ic('minus')}</button>
+      <strong class="num" aria-live="polite">${p ? esc(L.pieceText(p)) : 'Nach Gewicht'}</strong>
+      <button type="button" data-act="step" data-d="1" aria-label="Eins mehr">${ic('plus')}</button></div>
+    <div class="chips fr" role="group" aria-label="Anzahl">${[...L.FRACTIONS, [1, '1'], [2, '2'], [3, '3']].map(([v, t]) => `<button type="button" data-act="count" data-n="${v}" aria-pressed="${!!p && Math.abs(p.n - v) < 0.005}">${t}</button>`).join('')}</div>`;
+}
+function setPiece(piece) {
+  pick.piece = piece;
+  const amount = L.pieceGrams(piece);
+  $('[name=amount]', sheet).value = inputNum(amount);
+  $('#facts').innerHTML = facts(pick.food, amount);
+  $('#pieces').innerHTML = pieceBox();
+  $('.err', sheet).hidden = true;
+}
+const inputNum = (v) => fmt(v, 1).replace('.', '');
 function amountSheet() {
-  const { food, amount, id } = pick;
-  openSheet(food.name, `<form class="stack" data-form="amount"><div class="amount"><input name="amount" inputmode="decimal" aria-label="Menge in ${food.unit}" value="${fmt(amount, 1).replace('.', '')}" autocomplete="off"><span>${food.unit}</span></div>
-    <div class="panel facts num" id="facts" style="margin:0">${facts(food, amount)}</div><p class="err" hidden>Bitte gib eine Menge größer als 0 ein.</p>
+  const { food, id } = pick;
+  pick.measures = measuresOf(food);
+  const own = pick.piece; // früher gespeichertes Maß, das es so nicht mehr gibt, weiter anbieten
+  if (own && !pick.measures.some((m) => m.one === own.one && m.size === own.size && m.g === own.g)) {
+    pick.measures = [own, ...pick.measures.filter((m) => m.one !== own.one || m.size !== own.size)].map(({ n, ...m }) => m);
+  }
+  if (!pick.amount) { pick.piece = { ...defaultMeasure(pick.measures), n: 1 }; pick.amount = L.pieceGrams(pick.piece); }
+  openSheet(food.name, `<form class="stack" data-form="amount"><div class="amount"><input name="amount" inputmode="decimal" aria-label="Menge in ${food.unit}" value="${inputNum(pick.amount)}" autocomplete="off"><span>${food.unit}</span></div>
+    <div id="pieces" class="stack">${pieceBox()}</div>
+    <div class="panel facts num" id="facts" style="margin:0">${facts(food, pick.amount)}</div><p class="err" hidden>Bitte gib eine Menge größer als 0 ein.</p>
     <button class="btn wide">${id ? 'Speichern' : `Zu ${MEALS[pick.meal]} hinzufügen`}</button>
     <button type="button" class="btn quiet wide" data-act="foodToShop">Auf die Einkaufsliste</button>
     ${id ? '<button type="button" class="btn danger wide" data-act="delEntry">Eintrag löschen</button>' : ''}</form>`);
-  const inp = $('input', sheet);
-  inp.focus(); inp.select();
 }
 function newFoodSheet() {
   const f = (n, l, req) => `<label>${l}<input name="${n}" inputmode="decimal" autocomplete="off" ${req ? 'required' : 'placeholder="0"'}></label>`;
   openSheet('Eigenes Lebensmittel', `<form class="stack" data-form="newFood"><label>Name<input name="name" required maxlength="80" autocomplete="off" value="${esc(pick.q || '')}"></label>
     <div class="row2"><label>Angaben je<select name="unit"><option value="g">100 g</option><option value="ml">100 ml</option></select></label>${f('kcal', 'Kalorien (kcal)', true)}</div>
     <div class="row2">${f('p', 'Eiweiß (g)')}${f('c', 'Kohlenh. (g)')}${f('f', 'Fett (g)')}</div>
-    <label>Übliche Portion (g oder ml)<input name="portion" inputmode="decimal" placeholder="100" autocomplete="off"></label>
+    <label>Ein Stück oder eine Portion wiegt (g oder ml)<input name="portion" inputmode="decimal" placeholder="100" autocomplete="off"></label>
     <p class="err" hidden></p><button class="btn wide">Anlegen</button></form>`);
   $('input', sheet).focus();
 }
@@ -428,7 +465,16 @@ const ACT = {
     removable('log', `${MEALS[+d.meal]} übernommen`, () => { state.log[day] = [...(state.log[day] || []), ...add]; });
   },
   editEntry: (d) => { const e = state.log[day].find((x) => x.id === d.id); pick = { ...e }; amountSheet(); },
-  chooseFood: (d) => { pick.food = pick.hits[+d.i]; pick.amount = pick.food.portion; amountSheet(); },
+  chooseFood: (d) => { Object.assign(pick, { piece: undefined, amount: undefined }, pick.hits[+d.i]); amountSheet(); },
+  quickAdd: (d, b) => {
+    const { food, amount, piece } = pick.hits[+d.i];
+    removable('log', `${food.name} hinzugefügt`, () => { (state.log[day] ||= []).push({ id: uid(), meal: pick.meal, food, amount, ...(piece && { piece }) }); });
+    b.innerHTML = ic('check'); b.classList.add('added');
+    setTimeout(() => { b.innerHTML = ic('plus'); b.classList.remove('added'); }, 1200);
+  },
+  measure: (d) => setPiece({ ...pick.measures[+d.i], n: pick.piece?.n ?? 1 }),
+  count: (d) => setPiece({ ...(pick.piece || defaultMeasure(pick.measures)), n: +d.n }),
+  step: (d) => setPiece(pick.piece ? { ...pick.piece, n: Math.min(99, pick.piece.n + +d.d) } : { ...defaultMeasure(pick.measures), n: 1 }),
   newFood: () => { pick.q = $('#q').value.trim(); newFoodSheet(); },
   delEntry: () => { closeSheet(); removable('log', `${pick.food.name} gelöscht`, () => { state.log[day] = state.log[day].filter((e) => e.id !== pick.id); }); },
   foodToShop: () => {
@@ -535,9 +581,9 @@ const FORM = {
   amount: (f) => {
     const amount = L.num(f.amount.value);
     if (!(amount > 0)) { $('.err', f).hidden = false; return; }
-    const list = (state.log[day] ||= []);
-    if (pick.id) list.find((e) => e.id === pick.id).amount = amount;
-    else list.push({ id: uid(), meal: pick.meal, food: pick.food, amount });
+    const list = (state.log[day] ||= []), data = { food: pick.food, amount, ...(pick.piece && { piece: pick.piece }) };
+    if (pick.id) state.log[day] = list.map((e) => (e.id === pick.id ? { id: e.id, meal: e.meal, ...data } : e));
+    else list.push({ id: uid(), meal: pick.meal, ...data });
     closeSheet(); commit();
   },
   newFood: (f) => {
@@ -553,14 +599,14 @@ const FORM = {
       return fail(f, `Die Makros ergeben rund ${fmt(P.macroKcal(food))} kcal, angegeben sind ${fmt(food.kcal)}. Prüfe die Packung. Wenn es stimmt, tippe noch einmal auf „Anlegen“.`);
     }
     state.customFoods = [food, ...state.customFoods.filter((x) => x.name !== food.name)];
-    save(); pick.food = food; pick.amount = food.portion; amountSheet();
+    save(); Object.assign(pick, { food, amount: undefined, piece: undefined }); amountSheet();
   },
 };
 
 /* ---------- Ereignisse ---------- */
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-act]');
-  if (b) ACT[b.dataset.act](b.dataset);
+  if (b) ACT[b.dataset.act](b.dataset, b);
   else if (e.target === sheet) closeSheet(); // Tipp neben das Blatt
 });
 document.addEventListener('submit', (e) => { e.preventDefault(); FORM[e.target.dataset.form](e.target); });
@@ -568,7 +614,11 @@ document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.id === 'q') $('#res').innerHTML = foodResults(t.value.trim());
   else if (t.id === 'exq') $('#exres').innerHTML = exResults(t.value);
-  else if (t.name === 'amount') $('#facts').innerHTML = facts(pick.food, L.num(t.value));
+  else if (t.name === 'amount') {
+    pick.piece = undefined;
+    $('#facts').innerHTML = facts(pick.food, L.num(t.value));
+    $('#pieces').innerHTML = pieceBox();
+  }
   else if (t.form?.dataset.form === 'plan') planVerdict();
   else if (t.dataset.set) {
     const v = L.num(t.value), s = state.active.exercises[+t.dataset.i].sets[+t.dataset.j];
@@ -577,6 +627,7 @@ document.addEventListener('input', (e) => {
     save();
   }
 });
+document.addEventListener('focusin', (e) => { if (e.target.name === 'amount') e.target.select(); });
 document.addEventListener('change', async (e) => {
   if (e.target.id !== 'file' || !e.target.files[0]) return;
   try {
