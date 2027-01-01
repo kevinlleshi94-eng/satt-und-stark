@@ -1,10 +1,11 @@
 import * as L from './logic.js';
 import { FOODS, EXERCISES } from './foods.js';
+import * as P from './plan.js';
 
 const { fmt } = L;
 const KEY = 'satt-und-stark';
 const MEALS = ['Frühstück', 'Mittagessen', 'Abendessen', 'Snacks'];
-const MACROS = [['p', 'Protein'], ['c', 'Kohlenhydrate'], ['f', 'Fett']];
+const MACROS = [['p', 'Eiweiß'], ['c', 'Kohlenhydrate'], ['f', 'Fett']];
 const $ = (s, root = document) => root.querySelector(s);
 const view = $('#view'), sheet = $('#sheet'), toastEl = $('#toast');
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -17,6 +18,7 @@ const PATHS = {
   gewicht: 'M4 4h16v16H4zM8 11a4 4 0 0 1 8 0zM12 11l1.5-2',
   plus: 'M12 5v14M5 12h14', check: 'M5 12.5l4.5 4.5L19 7.5', x: 'M6 6l12 12M18 6L6 18',
   left: 'M15 5l-7 7 7 7', right: 'M9 5l7 7-7 7',
+  warn: 'M12 5v9M12 18.5h.01',
   gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
 };
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="${PATHS[n]}"/></svg>`;
@@ -58,28 +60,56 @@ function removable(part, msg, fn) {
 }
 
 /* ---------- Ansichten ---------- */
-const head = (title, extra = '') => `<header><h1>${title}</h1><div style="display:flex">${extra}${iconBtn('settings', 'gear', 'Ziele und Daten')}</div></header>`;
+const head = (title, extra = '') => `<header><h1>${title}</h1><div style="display:flex">${extra}${iconBtn('settings', 'gear', 'Profil, Ziel und Daten')}</div></header>`;
 const longDate = (k) => L.parseKey(k).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'long' });
 const dayName = (k) => (k === today ? 'Heute' : k === L.shiftKey(today, -1) ? 'Gestern' : longDate(k));
 const bar = (v, goal, col = '') => `<div class="bar" ${col && `style="--col:var(--${col})"`}><i style="width:${goal ? Math.min(100, (v / goal) * 100) : 0}%"></i></div>`;
 
+// Ring: voller Kreis = Tagesziel. Text steht daneben, die Farbe trägt nie allein die Bedeutung.
+function ring(v, goal, col, size, stroke, inner) {
+  const r = (size - stroke) / 2, pct = goal ? Math.min(100, (v / goal) * 100) : 0;
+  return `<div class="ring" style="width:${size}px;height:${size}px"><svg viewBox="0 0 ${size} ${size}" aria-hidden="true"><g fill="none" stroke-width="${stroke}" transform="rotate(-90 ${size / 2} ${size / 2})">
+    <circle class="track" cx="${size / 2}" cy="${size / 2}" r="${r}"/>${pct > 0 ? `<circle cx="${size / 2}" cy="${size / 2}" r="${r}" stroke="var(--${col})" pathLength="100" stroke-dasharray="${pct} 100"/>` : ''}</g></svg><div>${inner}</div></div>`;
+}
+const rest = (v, goal, unit) => {
+  const d = Math.round(goal) - Math.round(v);
+  return d >= 0 ? `noch ${fmt(d)} ${unit}` : `${fmt(-d)} ${unit} drüber`;
+};
+
+// Fortschritt zum Zielgewicht: ein Feld je Kilo.
+function track(p) {
+  const n = Math.ceil(p.total - 1e-9);
+  if (n > 20 || n < 2) return `<div class="bar">${`<i style="width:${p.pct}%"></i>`}</div>`;
+  return `<div class="kilos" aria-hidden="true">${Array.from({ length: n }, (_, i) => {
+    const size = Math.min(1, p.total - i), fill = Math.min(1, Math.max(0, (p.done - i) / size));
+    return `<span style="flex:${size}"><i style="width:${fill * 100}%"></i></span>`;
+  }).join('')}</div>`;
+}
+const goalWord = () => (state.plan.type === 'lose' ? 'abgenommen' : 'zugenommen');
+function weightCard() {
+  const p = P.progress(state, today), last = P.lastWeight(state.weights, today);
+  if (!p) return '';
+  const due = !last || P.daysBetween(last.key, today) >= 7;
+  return `<section class="panel stack" style="gap:10px"><div class="between"><div><h2 class="num">${kg(p.now)} kg</h2>
+    <p class="small muted num">${p.hold ? (p.inRange ? 'Du hältst dein Gewicht' : `${signed(p.diff)} kg seit dem Start`) : p.done > 0 ? `${kg(p.done)} von ${kg(p.total)} kg ${goalWord()}` : `Ziel: ${kg(state.plan.targetKg)} kg`}</p></div>
+    <button class="btn quiet" data-act="weigh">Wiegen</button></div>${p.hold ? '' : track(p)}
+    ${due ? '<p class="small"><strong>Zeit zum Wiegen.</strong> <span class="muted">Dein letzter Eintrag ist eine Woche oder länger her.</span></p>' : ''}</section>`;
+}
+
 function viewEssen() {
   const entries = state.log[day] || [], yest = state.log[L.shiftKey(day, -1)] || [];
-  const sum = L.sumEntries(entries), g = state.goals;
-  const left = g?.kcal ? Math.round(g.kcal) - Math.round(sum.kcal) : null;
-  return head('Essen') + `
+  const sum = L.sumEntries(entries), g = P.targetsFor(state, day) || state.goals;
+  const first = state.profile?.first;
+  return head(first ? `Hallo, ${esc(first)}` : 'Essen') + `
   <div class="daynav">${iconBtn('day', 'left', 'Vorheriger Tag', 'data-d="-1"')}
     <button class="day" data-act="today" title="Zu heute springen">${dayName(day)}</button>
     ${iconBtn('day', 'right', 'Nächster Tag', 'data-d="1"')}</div>
   <section class="panel hero">
-    <div class="top"><div><b class="num">${fmt(left === null ? sum.kcal : Math.abs(left))}</b>
-      <span class="muted">${left === null ? 'kcal gegessen' : left >= 0 ? 'kcal übrig' : 'kcal über dem Ziel'}</span></div>
-      ${left === null ? '' : `<div class="side small muted num">${fmt(sum.kcal)} gegessen<br>${fmt(g.kcal)} Ziel</div>`}</div>
-    ${left === null ? '<div style="height:18px"></div>' : bar(sum.kcal, g.kcal)}
-    <div class="macros">${MACROS.map(([k, n]) => `<div><div class="small muted">${n}</div>
-      <span class="num"><strong>${fmt(sum[k])}</strong><span class="small muted">${g?.[k] ? ` / ${fmt(g[k])}` : ''} g</span></span>${g?.[k] ? bar(sum[k], g[k], k) : ''}</div>`).join('')}</div>
-    ${g ? '' : '<button class="btn quiet wide" data-act="settings">Tagesziele festlegen</button>'}
-  </section>` + MEALS.map((name, i) => {
+    ${ring(sum.kcal, g?.kcal, 'brand', 208, 18, `<b class="num">${fmt(sum.kcal)}</b><span class="muted small">${g?.kcal ? `von ${fmt(g.kcal)} kcal` : 'kcal gegessen'}</span>${g?.kcal ? `<strong class="num">${rest(sum.kcal, g.kcal, 'kcal')}</strong>` : ''}`)}
+    <div class="macros">${MACROS.map(([k, n]) => `<div>${ring(sum[k], g?.[k], k, 76, 8, `<strong class="num">${fmt(sum[k])}<small> g</small></strong>`)}
+      <span class="small">${n}</span>${g?.[k] ? `<span class="small muted num">von ${fmt(g[k])} g</span><span class="small muted num">${rest(sum[k], g[k], 'g')}</span>` : ''}</div>`).join('')}</div>
+    ${P.planReady(state) ? '' : '<button class="btn wide" data-act="setup">Profil und Ziel einrichten</button>'}
+  </section>` + (day === today ? weightCard() : '') + MEALS.map((name, i) => {
     const list = entries.filter((e) => e.meal === i);
     const canCopy = !list.length && yest.some((e) => e.meal === i);
     return `<section class="panel meal"><div class="head"><h2>${name}</h2>
@@ -143,6 +173,8 @@ function viewTraining() {
   : '<div class="empty"><h2>Noch kein Training</h2><p>Trage Übungen, Gewicht und Wiederholungen ein. Beim nächsten Mal siehst du, was du zuletzt geschafft hast.</p></div>');
 }
 
+const signed = (v) => `${v > 0.04 ? '+' : v < -0.04 ? '−' : '±'}${kg(Math.abs(v))}`;
+const dateText = (k) => L.parseKey(k).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' });
 const kg = (v) => v.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 function weightPoints() {
   const from = range ? L.shiftKey(today, -range) : '';
@@ -176,13 +208,17 @@ function viewGewicht() {
   const all = Object.entries(state.weights).sort(([a], [b]) => (a < b ? 1 : -1));
   const avg = L.weekAverage(state.weights, today), pts = weightPoints();
   const diff = pts.length > 1 ? pts.at(-1)[1] - pts[0][1] : null;
-  return head('Gewicht') + `
-  <form class="addbar" data-form="weight"><input name="kg" inputmode="decimal" aria-label="Gewicht heute in kg" placeholder="${state.weights[today] ? `Heute: ${kg(state.weights[today])} kg` : 'Gewicht heute in kg'}" autocomplete="off" enterkeyhint="done">
-    <button class="btn" style="width:auto;padding:0 18px">Speichern</button></form>` +
+  const pr = P.progress(state, today), t = P.targetsFor(state, today);
+  return head('Gewicht') + '<button class="btn wide" data-act="weigh" style="margin-bottom:16px">Gewicht eintragen</button>' +
+  (pr && !pr.hold ? `<section class="panel stack" style="gap:12px"><div><strong class="big num">${pr.done > 0 ? `${kg(pr.done)} kg` : `${kg(pr.total)} kg`}</strong>
+      <span class="muted">${pr.done > 0 ? goalWord() : 'liegen vor dir'}</span></div>${track(pr)}
+    <div class="between small num" style="margin:0"><span><span class="muted">Start</span> ${kg(state.plan.startKg)} kg</span><span><span class="muted">Ziel</span> ${kg(state.plan.targetKg)} kg</span></div>
+    ${t ? `<p class="small muted">${t.reached ? 'Ziel erreicht! Dein Tagesziel hält jetzt dein Gewicht.' : t.eta ? `Voraussichtlich am ${dateText(t.eta)}${t.late > 7 ? `, ${t.late} Tage später als geplant. Deine Kalorien bleiben trotzdem im gesunden Bereich.` : ''}` : ''}</p>` : ''}</section>`
+  : P.planReady(state) ? '' : '<button class="btn quiet wide" data-act="setup" style="margin-bottom:16px">Zielgewicht festlegen</button>') +
   (all.length ? `<section class="panel"><div class="seg">${[[30, '30 Tage'], [90, '90 Tage'], [0, 'Alles']].map(([v, n]) => `<button data-act="range" data-v="${v}" aria-pressed="${range === v}">${n}</button>`).join('')}</div>
     <div class="stats num" style="margin-bottom:12px"><div><span class="small muted">Zuletzt</span><strong>${kg(all[0][1])} kg</strong></div>
       <div><span class="small muted">Ø 7 Tage</span><strong>${avg === null ? '–' : `${kg(avg)} kg`}</strong></div>
-      <div><span class="small muted">Veränderung</span><strong>${diff === null ? '–' : `${diff > 0.04 ? '+' : diff < -0.04 ? '−' : '±'}${kg(Math.abs(diff))} kg`}</strong></div></div>
+      <div><span class="small muted">Veränderung</span><strong>${diff === null ? '–' : `${signed(diff)} kg`}</strong></div></div>
     ${weightChart()}</section>
     <h2 class="aisle">Einträge</h2><ul class="list shop">${all.map(([k, v]) => `<li><span class="check"><span>${dayName(k)}</span><span class="num" style="flex:none">${kg(v)} kg</span></span>${iconBtn('delWeight', 'x', 'Eintrag löschen', `data-k="${k}"`)}</li>`).join('')}</ul>`
   : '<div class="empty"><h2>Noch kein Gewicht</h2><p>Am besten vergleichbar ist es morgens vor dem Frühstück. Schwankungen von Tag zu Tag sind normal, der Schnitt über 7 Tage sagt mehr.</p></div>');
@@ -212,7 +248,7 @@ function foodResults(q) {
   const ordered = [...recent.values(), ...[...all.values()].reverse().filter((f) => !recent.has(f.name))];
   const hits = ordered.filter((f) => words.every((w) => f.name.toLowerCase().includes(w)));
   pick.hits = hits.slice(0, 60);
-  return pick.hits.length ? pick.hits.map((f, i) => `<li><button class="entry" data-act="chooseFood" data-i="${i}"><span>${esc(f.name)}<small class="num">${fmt(f.p, 1)} g Protein</small></span>
+  return pick.hits.length ? pick.hits.map((f, i) => `<li><button class="entry" data-act="chooseFood" data-i="${i}"><span>${esc(f.name)}<small class="num">${fmt(f.p, 1)} g Eiweiß</small></span>
     <span class="num muted small">${fmt(f.kcal)} kcal / 100 ${f.unit}</span></button></li>`).join('')
     : `<li><p class="muted" style="padding:16px 0">Nichts gefunden für „${esc(q)}“. Lege es mit den Werten von der Packung selbst an.</p></li>`;
 }
@@ -223,7 +259,7 @@ function searchSheet(q = '') {
 }
 function facts(food, amount) {
   const n = L.nutritionFor(food, amount > 0 ? amount : 0);
-  return `<div><span class="small muted">kcal</span><strong>${fmt(n.kcal)}</strong></div>` + [['p', 'Protein'], ['c', 'Kohlenh.'], ['f', 'Fett']].map(([k, t]) => `<div><span class="small muted"><i class="dot" style="--col:var(--${k})"></i>${t}</span><strong>${fmt(n[k], 1)} g</strong></div>`).join('');
+  return `<div><span class="small muted">kcal</span><strong>${fmt(n.kcal)}</strong></div>` + [['p', 'Eiweiß'], ['c', 'Kohlenh.'], ['f', 'Fett']].map(([k, t]) => `<div><span class="small muted"><i class="dot" style="--col:var(--${k})"></i>${t}</span><strong>${fmt(n[k], 1)} g</strong></div>`).join('');
 }
 function amountSheet() {
   const { food, amount, id } = pick;
@@ -239,7 +275,7 @@ function newFoodSheet() {
   const f = (n, l, req) => `<label>${l}<input name="${n}" inputmode="decimal" autocomplete="off" ${req ? 'required' : 'placeholder="0"'}></label>`;
   openSheet('Eigenes Lebensmittel', `<form class="stack" data-form="newFood"><label>Name<input name="name" required maxlength="80" autocomplete="off" value="${esc(pick.q || '')}"></label>
     <div class="row2"><label>Angaben je<select name="unit"><option value="g">100 g</option><option value="ml">100 ml</option></select></label>${f('kcal', 'Kalorien (kcal)', true)}</div>
-    <div class="row2">${f('p', 'Protein (g)')}${f('c', 'Kohlenh. (g)')}${f('f', 'Fett (g)')}</div>
+    <div class="row2">${f('p', 'Eiweiß (g)')}${f('c', 'Kohlenh. (g)')}${f('f', 'Fett (g)')}</div>
     <label>Übliche Portion (g oder ml)<input name="portion" inputmode="decimal" placeholder="100" autocomplete="off"></label>
     <p class="err" hidden></p><button class="btn wide">Anlegen</button></form>`);
   $('input', sheet).focus();
@@ -251,20 +287,123 @@ function exResults(q) {
   return (ql && !exact ? `<li><button class="entry" data-act="chooseEx" data-new="1" data-n="${esc(q.trim())}"><span><strong>„${esc(q.trim())}“ neu anlegen</strong></span></button></li>` : '') +
     hits.map((n) => `<li><button class="entry" data-act="chooseEx" data-n="${esc(n)}"><span>${esc(n)}</span></button></li>`).join('');
 }
+const row = (act, title, text) => `<li><button class="entry" data-act="${act}"><span>${title}<small>${text}</small></span><span class="muted">${ic('right')}</span></button></li>`;
+const TYPES = { lose: 'Abnehmen', hold: 'Gewicht halten', gain: 'Zunehmen' };
 function settingsSheet() {
-  const g = state.goals || {};
-  const f = (n, l) => `<label>${l}<input name="${n}" inputmode="numeric" autocomplete="off" value="${g[n] || ''}"></label>`;
-  openSheet('Ziele und Daten', `<form class="stack" data-form="goals">${f('kcal', 'Kalorien pro Tag')}
-    <div class="row2">${f('p', 'Protein (g)')}${f('c', 'Kohlenh. (g)')}${f('f', 'Fett (g)')}</div><p class="small muted" id="hint">${goalHint(g)}</p>
-    <p class="err" hidden>Bitte nur Zahlen ab 0 eintragen.</p><button class="btn wide">Ziele speichern</button></form>
-    <h2 style="margin:28px 0 6px">Deine Daten</h2><p class="small muted" style="margin-bottom:12px">Alles liegt nur in diesem Browser. Wenn du die Browserdaten löschst, ist es weg. Sichere deshalb ab und zu eine Datei.</p>
+  const { profile: p, activity: a, plan: g } = state, t = P.targetsFor(state, today);
+  openSheet('Profil, Ziel und Daten', `<ul class="list results">
+    ${row('profile', 'Profil', p ? `${esc([p.first, p.last].filter(Boolean).join(' ') || 'Ohne Namen')}, ${P.ageAt(p.birth, today)} Jahre, ${fmt(p.height)} cm` : 'Noch nicht ausgefüllt')}
+    ${row('activity', 'Alltag und Sport', a ? `${P.JOBS.find(([v]) => v === a.pal)?.[1] ?? 'Eigene Angabe'}, ${a.sessions ? `${fmt(a.sessions)}× Sport pro Woche` : 'kein Sport'}` : 'Noch nicht ausgefüllt')}
+    ${row('plan', 'Ziel', g ? (g.type === 'hold' ? TYPES.hold : `${TYPES[g.type]} auf ${kg(g.targetKg)} kg bis ${dateText(g.targetDate)}`) : 'Noch nicht ausgefüllt')}
+    ${t ? row('explain', 'So wird gerechnet', `${fmt(t.kcal)} kcal am Tag`) : ''}</ul>
+    <h2 style="margin:28px 0 6px">Deine Daten</h2><p class="small muted" style="margin-bottom:12px">Alles liegt nur auf diesem Gerät, auch dein Profil. Wenn du die Browserdaten löschst, ist es weg. Sichere deshalb ab und zu eine Datei.</p>
     <div class="row2"><button class="btn quiet" data-act="export">Sichern</button><button class="btn quiet" data-act="import">Wiederherstellen</button></div>
     <input type="file" id="file" accept="application/json,.json" hidden>`);
 }
-const goalHint = (g) => {
-  const k = (g.p || 0) * 4 + (g.c || 0) * 4 + (g.f || 0) * 9;
-  return k ? `Deine Makros ergeben zusammen ${fmt(k)} kcal.` : 'Felder, die du leer lässt, werden ohne Ziel angezeigt.';
-};
+// Führt durch alles, was noch fehlt, und endet beim Ergebnis.
+function setupNext() {
+  if (!state.profile) return profileSheet();
+  if (!state.activity) return activitySheet();
+  const e = P.energy(state, today, 70); // 70 kg nur, um Ausschlussgründe zu prüfen
+  if (!e.ok) return openSheet('Keine Berechnung möglich', `<p style="margin-bottom:16px">${e.reason}</p><p class="muted" style="margin-bottom:20px">Essen, Einkauf, Training und Gewicht kannst du trotzdem eintragen.</p><button class="btn wide" data-act="close">Verstanden</button>`);
+  if (!state.plan) return planSheet();
+  explainSheet();
+}
+const field = (name, label, value = '', attrs = 'inputmode="decimal"') => `<label>${label}<input name="${name}" value="${esc(value ?? '')}" autocomplete="off" ${attrs}></label>`;
+const radios = (name, opts, value, cls) => `<div class="${cls}" role="radiogroup">${opts.map(([v, t, sub]) => `<label><input type="radio" name="${name}" value="${v}" ${String(v) === String(value) ? 'checked' : ''}><span>${t}${sub ? `<small>${sub}</small>` : ''}</span></label>`).join('')}</div>`;
+const de = (v) => (v ? fmt(v, 1).replace('.', '') : '');
+
+function profileSheet() {
+  const p = state.profile || {};
+  openSheet('Profil', `<form class="stack" data-form="profile"><div class="row2">${field('first', 'Vorname (optional)', p.first, 'maxlength="40"')}${field('last', 'Nachname (optional)', p.last, 'maxlength="40"')}</div>
+    <fieldset><legend>Geschlecht</legend>${radios('sex', [['w', 'Weiblich'], ['m', 'Männlich'], ['d', 'Divers']], p.sex, 'pills')}</fieldset>
+    <p class="small muted">Die Formel für den Ruheverbrauch unterscheidet nur Frauen und Männer. Bei „Divers“ nimmt die App den Mittelwert.</p>
+    <div class="row2">${field('birth', 'Geburtsdatum', p.birth, `type="date" max="${today}" min="1920-01-01"`)}${field('height', 'Größe (cm)', de(p.height))}</div>
+    <p class="err" hidden></p><button class="btn wide">${P.planReady(state) ? 'Speichern' : 'Weiter'}</button></form>`);
+}
+function activitySheet() {
+  const a = state.activity || {};
+  openSheet('Alltag und Sport', `<form class="stack" data-form="activity"><fieldset><legend>Wie sieht dein Alltag ohne Sport aus?</legend>${radios('pal', P.JOBS, a.pal, 'cards')}</fieldset>
+    <div class="row2">${field('sessions', 'Sport pro Woche (Anzahl)', a.sessions ?? '', 'inputmode="numeric" placeholder="0"')}${field('minutes', 'Minuten pro Einheit', a.minutes || '', 'inputmode="numeric" placeholder="0"')}</div>
+    <fieldset><legend>Wie anstrengend ist dein Sport meistens?</legend>${radios('met', P.SPORTS, a.met ?? 5, 'cards')}</fieldset>
+    ${field('bodyFat', 'Körperfett in % (optional, nur wenn gemessen)', de(a.bodyFat))}
+    ${state.profile.sex === 'm' ? '' : `<label class="tickbox"><input type="checkbox" name="pregnant" ${a.pregnant ? 'checked' : ''}> Ich bin schwanger oder stille</label>`}
+    <p class="small muted">Dein Sport ist damit im Tagesziel schon enthalten. Du musst ihn nicht extra dazurechnen.</p>
+    <p class="err" hidden></p><button class="btn wide">${P.planReady(state) ? 'Speichern' : 'Weiter'}</button></form>`);
+}
+function planSheet() {
+  const g = state.plan || {}, last = P.lastWeight(state.weights, today);
+  openSheet('Dein Ziel', `<form class="stack" data-form="plan">${radios('type', Object.entries(TYPES), g.type || 'lose', 'pills')}
+    <div class="row2">${field('startKg', 'Startgewicht (kg)', de(g.startKg ?? last?.kg))}${field('startDate', 'Gewogen am', g.startDate ?? last?.key ?? today, `type="date" max="${today}"`)}</div>
+    <div class="row2" id="target">${field('targetKg', 'Zielgewicht (kg)', de(g.targetKg))}${field('targetDate', 'Erreichen bis', g.targetDate ?? '', `type="date" min="${L.shiftKey(today, 1)}"`)}</div>
+    <div id="verdict" aria-live="polite"></div><p class="err" hidden></p><button class="btn wide">Ziel speichern</button></form>`);
+  planVerdict();
+}
+function readPlan(f) {
+  const type = f.elements.type.value, hold = type === 'hold';
+  return { type, startKg: L.num(f.startKg.value), startDate: f.startDate.value, targetKg: hold ? null : L.num(f.targetKg.value), targetDate: hold ? null : f.targetDate.value };
+}
+const okKg = (v) => v >= 30 && v <= 350;
+const LEVEL = { green: ['check', 'Gutes Ziel'], yellow: ['warn', 'Anspruchsvoll'], red: ['x', 'Nicht empfohlen'], error: ['x', 'Passt noch nicht'] };
+function planVerdict() {
+  const f = $('[data-form=plan]'), box = $('#verdict'), g = readPlan(f);
+  $('#target').hidden = g.type === 'hold';
+  $('.err', f).hidden = true;
+  box.innerHTML = '';
+  if (!okKg(g.startKg) || !g.startDate || g.startDate > today || (g.type !== 'hold' && !okKg(g.targetKg))) return;
+  const c = P.checkPlan(state, g, today);
+  const offer = c.suggest && c.level !== 'green' ? `<button type="button" class="btn quiet wide" data-act="useDate" data-k="${c.suggest}">${c.level === 'none' ? 'Gesundes Datum einsetzen' : 'Stattdessen'}: ${dateText(c.suggest)}</button>` : '';
+  if (c.level === 'none') { box.innerHTML = offer; return; }
+  const [icon, title] = LEVEL[c.level];
+  box.innerHTML = `<div class="verdict ${c.level}"><span class="badge">${ic(icon)}</span><div><strong>${title}</strong><p>${c.text}</p>
+    ${c.rate ? `<p class="num muted small">${fmt(c.rate, 2)} kg pro Woche</p>` : ''}</div></div>${offer}`;
+}
+function explainSheet() {
+  const t = P.targetsFor(state, today), e = t.energy, r = (v) => fmt(Math.round(v)), diff = t.kcal - Math.round(e.tdee);
+  const line = (a, b, sub = '') => `<li><div class="entry"><span>${a}${sub ? `<small>${sub}</small>` : ''}</span><strong class="num">${b}</strong></div></li>`;
+  const share = (k, f) => `${Math.round((t[k] * f * 100) / t.kcal)} %`;
+  openSheet('Dein Tagesziel', `<div><strong class="big num">${fmt(t.kcal)} kcal</strong></div>
+    <div class="split" aria-hidden="true">${[['p', 4], ['c', 4], ['f', 9]].map(([k, f]) => `<i style="flex:${t[k] * f};background:var(--${k})"></i>`).join('')}</div>
+    <div class="macros num">${MACROS.map(([k, n]) => `<div><span class="small muted"><i class="dot" style="--col:var(--${k})"></i>${n}</span><strong>${fmt(t[k])} g</strong><span class="small muted">${share(k, k === 'f' ? 9 : 4)}</span></div>`).join('')}</div>
+    <ul class="list results">
+    ${line('Ruheverbrauch', `${r(e.bmr)} kcal`, state.activity.bodyFat ? 'nach Katch-McArdle, mit Körperfett' : 'nach Mifflin-St. Jeor')}
+    ${line('Alltag', `+ ${r(e.bmr * (state.activity.pal - 1))} kcal`)}${e.sport ? line('Sport', `+ ${r(e.sport)} kcal`, 'auf die Woche verteilt') : ''}
+    ${line('Gesamtverbrauch', `${r(e.tdee)} kcal`)}
+    ${Math.abs(diff) > 5 ? line(diff < 0 ? 'Zum Abnehmen' : 'Zum Zunehmen', `${diff < 0 ? '−' : '+'} ${fmt(Math.abs(diff))} kcal`, `${fmt(t.rate, 2)} kg pro Woche`) : ''}</ul>
+    <p class="small muted">Gerechnet mit ${kg(e.kg)} kg, dem Schnitt der 7 Tage bis zu deiner letzten Messung. ${t.capped ? `Für Eiweiß und Fett zählen ${kg(t.ref)} kg (BMI 30), weil sonst kaum Kohlenhydrate übrig blieben.` : ''} ${t.adjusted ? 'Fett oder Eiweiß sind etwas gesenkt, damit mindestens rund 50 g Kohlenhydrate bleiben.' : t.capped ? '' : 'Eiweiß 2 g und Fett 1 g je kg, der Rest sind Kohlenhydrate.'}</p>
+    <p class="small muted" style="margin:8px 0 18px">Das ist eine Schätzung und ersetzt keine ärztliche Beratung, zum Beispiel bei Diabetes, Nierenerkrankungen oder einer Essstörung.</p>
+    <button class="btn wide" data-act="close">Fertig</button>`);
+}
+
+/* Wiegen und Ergebnis */
+function weighSheet() {
+  openSheet('Gewicht eintragen', `<form class="stack" data-form="weight"><div class="amount"><input name="kg" inputmode="decimal" aria-label="Gewicht in kg" placeholder="${kg(P.lastWeight(state.weights, today)?.kg ?? 75)}" autocomplete="off"><span>kg</span></div>
+    ${field('date', 'Gewogen am', today, `type="date" max="${today}"`)}
+    <p class="err" hidden></p><button class="btn wide">Speichern</button></form>`);
+  $('input', sheet).focus();
+}
+function saveWeight(value, key) {
+  const before = { t: P.targetsFor(state, today), p: P.progress(state, today) };
+  const prev = P.lastWeight(state.weights, L.shiftKey(key, -1));
+  const best = state.plan && state.plan.type !== 'hold' // schon gefeierte Kilos nicht noch einmal feiern
+    ? Math.max(0, ...Object.entries(state.weights).filter(([k]) => k >= state.plan.startDate).map(([, v]) => Math.floor((state.plan.type === 'lose' ? state.plan.startKg - v : v - state.plan.startKg) + 1e-9))) : 0;
+  state.weights[key] = value;
+  commit();
+  const t = P.targetsFor(state, today), p = P.progress(state, today), latest = P.lastWeight(state.weights, today).key === key;
+  if (!latest || (!prev && !t)) { closeSheet(); return toast('Gewicht gespeichert'); }
+  const d = prev ? Math.round((value - prev.kg) * 10) / 10 : 0, want = p ? { lose: -1, gain: 1 }[state.plan.type] ?? 0 : 0;
+  const good = want && d * want > 0, goal = p && !p.hold && p.done >= p.total, party = good && p && !p.hold && p.steps > best;
+  const name = state.profile?.first ? `, ${esc(state.profile.first)}` : '';
+  const title = goal && good ? `Ziel erreicht${name}!` : party ? `${p.steps}. Kilo geschafft${name}!` : good ? `Weiter so${name}!` : 'Gespeichert';
+  const text = good ? (p && !p.hold && p.done > 0 ? `Insgesamt ${kg(p.done)} kg ${goalWord()}.` : 'Die Richtung stimmt.')
+    : d === 0 ? 'Dein Gewicht ist gleich geblieben.' : 'Schwankungen von 1 bis 2 kg sind normal, zum Beispiel durch Wasser, Salz oder Verdauung. Der Verlauf über Wochen zählt.';
+  const change = (a, b, u) => (a === b ? `${fmt(b)} ${u}` : `<span class="muted">${fmt(a)} →</span> ${fmt(b)} ${u}`);
+  openSheet(title, `${party || (goal && good) ? `<div class="confetti" aria-hidden="true">${Array.from({ length: 36 }, (_, i) => `<i style="left:${(i * 37) % 100}%;background:var(--${['p', 'c', 'f', 'brand'][i % 4]});animation-delay:${(i % 9) * 70}ms;--x:${((i * 53) % 80) - 40}px;--r:${(i * 97) % 540}deg"></i>`).join('')}</div>` : ''}
+    <div class="result ${good ? 'good' : ''}"><strong class="num">${prev ? `${signed(d)} kg` : `${kg(value)} kg`}</strong><p>${text}</p></div>
+    ${p && !p.hold ? `<div class="panel stack" style="gap:10px">${track(p)}<div class="between small num" style="margin:0"><span>${kg(p.now)} kg</span><span><span class="muted">Ziel</span> ${kg(state.plan.targetKg)} kg</span></div></div>` : ''}
+    ${t && before.t ? `<div class="panel"><div class="between"><h2>Dein Tagesziel</h2></div><ul class="list num">${[['Kalorien', 'kcal', 'kcal'], ['Eiweiß', 'p', 'g'], ['Kohlenhydrate', 'c', 'g'], ['Fett', 'f', 'g']].map(([n, k, u]) => `<li><div class="entry" style="min-height:44px"><span>${n}</span><strong>${change(before.t[k], t[k], u)}</strong></div></li>`).join('')}</ul></div>` : ''}
+    <button class="btn wide" data-act="close">Fertig</button>`);
+}
 
 /* ---------- Aktionen ---------- */
 const newShop = (p) => ({ id: uid(), ...p, aisle: L.aisleFor(p.name), done: false });
@@ -276,7 +415,11 @@ const freshSets = (name) => Array.from({ length: L.lastSets(state.workouts, name
 
 const ACT = {
   tab: (d) => { tab = d.t; history.replaceState(null, '', '#' + tab); render(); scrollTo(0, 0); },
-  settings: settingsSheet, close: closeSheet,
+  settings: settingsSheet, close: closeSheet, setup: setupNext,
+  profile: profileSheet, explain: explainSheet, weigh: weighSheet,
+  activity: () => (state.profile ? activitySheet() : profileSheet()),
+  plan: () => (P.energy(state, today, 70).ok ? planSheet() : setupNext()),
+  useDate: (d) => { $('[data-form=plan]').targetDate.value = d.k; planVerdict(); },
   day: (d) => { day = L.shiftKey(day, +d.d); render(); },
   today: () => { day = today; render(); },
   addFood: (d) => { pick = { meal: +d.meal }; searchSheet(); },
@@ -347,6 +490,7 @@ const ACT = {
   import: () => $('#file').click(),
 };
 
+const fail = (f, msg) => { const e = $('.err', f); e.textContent = msg; e.hidden = false; e.scrollIntoView({ block: 'nearest' }); };
 const FORM = {
   shop: (f) => {
     const text = f.text.value.trim();
@@ -355,9 +499,38 @@ const FORM = {
     commit(); $('.addbar input').focus();
   },
   weight: (f) => {
-    const v = L.num(f.kg.value);
-    if (!(v >= 20 && v <= 400)) return toast('Bitte gib dein Gewicht in kg ein, zum Beispiel 78,4.');
-    state.weights[today] = Math.round(v * 10) / 10; commit(); toast('Gewicht gespeichert');
+    const v = L.num(f.kg.value), key = f.date.value;
+    if (!okKg(v)) return fail(f, 'Bitte gib dein Gewicht in kg ein, zum Beispiel 78,4.');
+    if (!key || key > today) return fail(f, 'Bitte wähle ein Datum bis heute.');
+    saveWeight(Math.round(v * 10) / 10, key);
+  },
+  profile: (f) => {
+    const p = { first: f.first.value.trim(), last: f.last.value.trim(), sex: f.elements.sex.value, birth: f.birth.value, height: L.num(f.height.value) };
+    if (!p.sex) return fail(f, 'Bitte wähle dein Geschlecht.');
+    if (!p.birth || p.birth > today || p.birth < '1920-01-01') return fail(f, 'Bitte gib dein Geburtsdatum ein.');
+    if (!(p.height >= 120 && p.height <= 230)) return fail(f, 'Bitte gib deine Größe in cm ein, zum Beispiel 178.');
+    state.profile = p; commit(); setupNext();
+  },
+  activity: (f) => {
+    const v = (n) => (f[n].value.trim() ? L.num(f[n].value) : 0);
+    const a = { pal: Number(f.elements.pal.value), sessions: v('sessions'), minutes: v('minutes'), met: Number(f.elements.met.value), bodyFat: f.bodyFat.value.trim() ? L.num(f.bodyFat.value) : null, pregnant: !!f.elements.pregnant?.checked };
+    if (!a.pal) return fail(f, 'Bitte wähle, wie dein Alltag aussieht.');
+    if (!(a.sessions >= 0 && a.sessions <= 21)) return fail(f, 'Bitte gib bei Sport 0 bis 21 Einheiten pro Woche ein.');
+    if (!(a.minutes >= 0 && a.minutes <= 300) || !a.sessions !== !a.minutes) return fail(f, 'Bitte fülle Anzahl und Minuten aus, höchstens 300 Minuten. Ohne Sport lässt du beides leer.');
+    if (a.bodyFat !== null && !(a.bodyFat >= 3 && a.bodyFat <= 70)) return fail(f, 'Körperfett muss zwischen 3 und 70 % liegen. Sonst lass das Feld leer.');
+    state.activity = a; commit(); setupNext();
+  },
+  plan: (f) => {
+    const g = readPlan(f);
+    if (!okKg(g.startKg)) return fail(f, 'Bitte gib dein Startgewicht in kg ein.');
+    if (!g.startDate || g.startDate > today) return fail(f, 'Bitte wähle, wann du dich gewogen hast.');
+    if (g.type !== 'hold' && !okKg(g.targetKg)) return fail(f, 'Bitte gib dein Zielgewicht in kg ein.');
+    if (g.type !== 'hold' && !g.targetDate) return fail(f, 'Bitte wähle, bis wann du dein Ziel erreichen willst.');
+    const c = P.checkPlan(state, g, today);
+    if (c.level === 'red' || c.level === 'error') return fail(f, c.level === 'red' ? 'Mit diesem Ziel rechnet die App nicht, weil es ungesund wäre. Bitte ändere Gewicht oder Datum.' : c.text);
+    state.plan = { ...g, rate: c.rate };
+    state.weights[g.startDate] = g.startKg;
+    commit(); setupNext();
   },
   amount: (f) => {
     const amount = L.num(f.amount.value);
@@ -372,15 +545,15 @@ const FORM = {
     const food = { name: f.elements.name.value.trim(), unit: f.unit.value, kcal: v('kcal'), p: v('p'), c: v('c'), f: v('f'), portion: v('portion') || 100 };
     const bad = !food.name ? 'Bitte gib einen Namen ein.' : [...L.NUTRIENTS, 'portion'].some((k) => !(food[k] >= 0)) ? 'Bitte nur Zahlen ab 0 eintragen.'
       : food.p + food.c + food.f > 105 && food.unit === 'g' ? 'Protein, Kohlenhydrate und Fett ergeben mehr als 100 g. Bitte prüfe die Werte je 100 g.' : '';
-    if (bad) { const e = $('.err', f); e.textContent = bad; e.hidden = false; return; }
+    if (bad) return fail(f, bad);
+    // Passen Kalorien und Makros nicht zusammen, einmal nachfragen; gleiche Werte noch einmal senden bestätigt.
+    const sig = JSON.stringify(food);
+    if (!P.macrosFit(food) && f.dataset.ok !== sig) {
+      f.dataset.ok = sig;
+      return fail(f, `Die Makros ergeben rund ${fmt(P.macroKcal(food))} kcal, angegeben sind ${fmt(food.kcal)}. Prüfe die Packung. Wenn es stimmt, tippe noch einmal auf „Anlegen“.`);
+    }
     state.customFoods = [food, ...state.customFoods.filter((x) => x.name !== food.name)];
     save(); pick.food = food; pick.amount = food.portion; amountSheet();
-  },
-  goals: (f) => {
-    const g = Object.fromEntries(L.NUTRIENTS.map((k) => [k, f[k].value.trim() ? L.num(f[k].value) : 0]));
-    if (Object.values(g).some((v) => !(v >= 0))) { $('.err', f).hidden = false; return; }
-    state.goals = Object.values(g).some(Boolean) ? g : null;
-    closeSheet(); commit(); toast('Ziele gespeichert');
   },
 };
 
@@ -396,7 +569,7 @@ document.addEventListener('input', (e) => {
   if (t.id === 'q') $('#res').innerHTML = foodResults(t.value.trim());
   else if (t.id === 'exq') $('#exres').innerHTML = exResults(t.value);
   else if (t.name === 'amount') $('#facts').innerHTML = facts(pick.food, L.num(t.value));
-  else if (t.form?.dataset.form === 'goals') $('#hint').textContent = goalHint(Object.fromEntries(L.NUTRIENTS.map((k) => [k, L.num(t.form[k].value) || 0])));
+  else if (t.form?.dataset.form === 'plan') planVerdict();
   else if (t.dataset.set) {
     const v = L.num(t.value), s = state.active.exercises[+t.dataset.i].sets[+t.dataset.j];
     s[t.dataset.set] = v >= 0 ? (t.dataset.set === 'reps' ? Math.round(v) : v) : null;

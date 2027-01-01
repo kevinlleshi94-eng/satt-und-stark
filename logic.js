@@ -118,7 +118,7 @@ export const weekAverage = (weights, key) => {
 };
 
 export const emptyState = () => ({
-  goals: null, log: {}, customFoods: [], shopping: [], workouts: [], active: null, customExercises: [], weights: {},
+  profile: null, activity: null, plan: null, goals: null, log: {}, customFoods: [], shopping: [], workouts: [], active: null, customExercises: [], weights: {},
 });
 
 // Prüft geladene oder importierte Daten und verwirft, was nicht passt.
@@ -135,7 +135,16 @@ export const normalize = (raw) => {
     id: s(w.id), start: n(w.start), end: opt(w.end),
     exercises: arr(w.exercises).map((e) => ({ name: s(e.name), sets: arr(e.sets).map((x) => ({ kg: opt(x.kg), reps: opt(x.reps), done: !!x.done })) })),
   });
+  const real = (k) => isDay(s(k)) && dateKey(parseKey(k)) === k;
+  const P = obj(raw.profile), A = obj(raw.activity), G = obj(raw.plan);
+  const between = (v, a, b) => Number(v) >= a && Number(v) <= b;
   return {
+    profile: ['m', 'w', 'd'].includes(P.sex) && real(P.birth) && between(P.height, 120, 230)
+      ? { first: s(P.first), last: s(P.last), sex: P.sex, birth: P.birth, height: Number(P.height) } : null,
+    activity: between(A.pal, 1.2, 2.5)
+      ? { pal: Number(A.pal), sessions: n(A.sessions), minutes: n(A.minutes), met: Math.max(1, n(A.met)), bodyFat: between(A.bodyFat, 3, 70) ? Number(A.bodyFat) : null, pregnant: !!A.pregnant } : null,
+    plan: ['lose', 'gain', 'hold'].includes(G.type) && between(G.startKg, 30, 350) && real(G.startDate) && (G.type === 'hold' || (between(G.targetKg, 30, 350) && real(G.targetDate)))
+      ? { type: G.type, startKg: Number(G.startKg), startDate: G.startDate, targetKg: G.type === 'hold' ? null : Number(G.targetKg), targetDate: G.type === 'hold' ? null : G.targetDate, rate: n(G.rate) } : null,
     goals: raw.goals && typeof raw.goals === 'object' ? Object.fromEntries(NUTRIENTS.map((k) => [k, n(raw.goals[k])])) : null,
     log: Object.fromEntries(Object.entries(obj(raw.log)).filter(([k]) => isDay(k)).map(([k, v]) =>
       [k, arr(v).filter((e) => e.food).map((e) => ({ id: s(e.id), meal: n(e.meal) % 4, food: food(e.food), amount: n(e.amount) }))])),
