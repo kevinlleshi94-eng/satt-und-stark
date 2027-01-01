@@ -57,7 +57,8 @@ const PIECES = {
   'Kichererbsen, Dose': [['Dose', 'Dosen', 240]], 'Kidneybohnen, Dose': [['Dose', 'Dosen', 250]], 'Tomaten, passiert': [['Packung', 'Packungen', 500]],
 };
 export const PIECE_NAMES = Object.keys(PIECES);
-export const measuresOf = (food) => (Object.hasOwn(PIECES, food.name) ? PIECES[food.name] : [['Portion', 'Portionen', food.portion]])
+export const measuresOf = (food) => (Object.hasOwn(PIECES, food.name) ? PIECES[food.name] : food.pack ? [...(food.portion !== food.pack ? [['Portion', 'Portionen', food.portion]] : []), ['Packung', 'Packungen', food.pack]]
+  : [['Portion', 'Portionen', food.portion]])
   .map(([one, many, g, size = '']) => ({ one, many, g, size }));
 // Bei drei Größen ist „mittel“ bzw. „M“ der Normalfall.
 export const defaultMeasure = (list) => list.find((m) => m.size === 'mittel' || m.size === 'M') || list[0];

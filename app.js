@@ -1,6 +1,8 @@
 import * as L from './logic.js';
 import { FOODS, EXERCISES, measuresOf, defaultMeasure } from './foods.js';
 import * as P from './plan.js';
+import { cleanCode, isStoreCode, lookup } from './products.js';
+import { startCamera, scanPhoto, cameraError } from './scan.js';
 
 const { fmt } = L;
 const KEY = 'satt-und-stark';
@@ -16,6 +18,7 @@ const PATHS = {
   einkauf: 'M3 4h2l2.5 11h10L20 7H6M9 20h.01M17 20h.01',
   training: 'M7 7v10M17 7v10M4 9.5v5M20 9.5v5M7 12h10',
   gewicht: 'M4 4h16v16H4zM8 11a4 4 0 0 1 8 0zM12 11l1.5-2',
+  scan: 'M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 8.5v7M11 8.5v7M13.5 8.5v7M16 8.5v7',
   plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', check: 'M5 12.5l4.5 4.5L19 7.5', x: 'M6 6l12 12M18 6L6 18',
   left: 'M15 5l-7 7 7 7', right: 'M9 5l7 7-7 7',
   warn: 'M12 5v9M12 18.5h.01',
@@ -233,12 +236,13 @@ function render() {
 
 /* ---------- Blätter ---------- */
 function openSheet(title, body, tall) {
+  stopScan();
   sheet.innerHTML = `<div class="sheet ${tall ? 'tall' : ''}"><div class="between"><h2>${esc(title)}</h2>${iconBtn('close', 'x', 'Schließen')}</div>${body}</div>`;
   sheet.scrollTop = 0;
   if (!sheet.open) sheet.showModal();
 }
 const closeSheet = () => sheet.close();
-sheet.addEventListener('close', () => document.body.append(toastEl));
+sheet.addEventListener('close', () => { stopScan(); document.body.append(toastEl); });
 
 // Treffer: { food } oder, wenn schon einmal gegessen, zusätzlich { amount, piece } vom letzten Mal.
 function foodResults(q) {
@@ -265,7 +269,8 @@ function foodResults(q) {
   }).join('')}</ul>`).join('');
 }
 function searchSheet(q = '') {
-  openSheet(MEALS[pick.meal], `<input type="search" id="q" aria-label="Lebensmittel suchen" placeholder="Lebensmittel suchen" autocomplete="off" value="${esc(q)}">
+  openSheet(MEALS[pick.meal], `<div class="searchbar"><input type="search" id="q" aria-label="Lebensmittel suchen" placeholder="Lebensmittel suchen" autocomplete="off" value="${esc(q)}">
+      <button class="btn" data-act="scan">${ic('scan')}Scannen</button></div>
     <div id="res">${foodResults(q)}</div><button class="btn quiet wide" data-act="newFood">${ic('plus')}Eigenes Lebensmittel</button>`, true);
   // Gibt es Vorschläge, soll die Tastatur sie nicht verdecken.
   if (!pick.hits[0]?.amount) $('#q').focus();
@@ -303,20 +308,83 @@ function amountSheet() {
   if (!pick.amount) { pick.piece = { ...defaultMeasure(pick.measures), n: 1 }; pick.amount = L.pieceGrams(pick.piece); }
   openSheet(food.name, `<form class="stack" data-form="amount"><div class="amount"><input name="amount" inputmode="decimal" aria-label="Menge in ${food.unit}" value="${inputNum(pick.amount)}" autocomplete="off"><span>${food.unit}</span></div>
     <div id="pieces" class="stack">${pieceBox()}</div>
-    <div class="panel facts num" id="facts" style="margin:0">${facts(food, pick.amount)}</div><p class="err" hidden>Bitte gib eine Menge größer als 0 ein.</p>
+    <div class="panel facts num" id="facts" style="margin:0">${facts(food, pick.amount)}</div>
+    ${pick.note ? `<p class="note">${esc(pick.note)}</p>` : ''}
+    ${food.code || state.customFoods.some((x) => x.name === food.name) ? `<div class="between small" style="margin:0"><span class="muted">${food.off ? '<a href="https://de.openfoodfacts.org/produkt/' + esc(food.code) + '" target="_blank" rel="noopener noreferrer">Open Food Facts</a>, ohne Gewähr' : 'Dein eigenes Lebensmittel'}</span><button type="button" class="btn text" data-act="editFood">Werte ändern</button></div>` : ''}
+    <p class="err" hidden>Bitte gib eine Menge größer als 0 ein.</p>
     <button class="btn wide">${id ? 'Speichern' : `Zu ${MEALS[pick.meal]} hinzufügen`}</button>
     <button type="button" class="btn quiet wide" data-act="foodToShop">Auf die Einkaufsliste</button>
     ${id ? '<button type="button" class="btn danger wide" data-act="delEntry">Eintrag löschen</button>' : ''}</form>`);
 }
-function newFoodSheet() {
-  const f = (n, l, req) => `<label>${l}<input name="${n}" inputmode="decimal" autocomplete="off" ${req ? 'required' : 'placeholder="0"'}></label>`;
-  openSheet('Eigenes Lebensmittel', `<form class="stack" data-form="newFood"><label>Name<input name="name" required maxlength="80" autocomplete="off" value="${esc(pick.q || '')}"></label>
-    <div class="row2"><label>Angaben je<select name="unit"><option value="g">100 g</option><option value="ml">100 ml</option></select></label>${f('kcal', 'Kalorien (kcal)', true)}</div>
+// draft: vorausgefüllte Werte, z. B. aus einem Scan. note: Hinweis, warum das Formular erscheint.
+function newFoodSheet(draft = {}, note = '') {
+  pick.draft = draft;
+  const val = (v) => (v === undefined || v === null ? '' : fmt(v, 1).replace('.', ''));
+  const f = (n, l, req) => `<label>${l}<input name="${n}" inputmode="decimal" autocomplete="off" value="${val(draft[n])}" ${req ? 'required' : 'placeholder="0"'}></label>`;
+  openSheet(draft.edit ? 'Werte ändern' : 'Eigenes Lebensmittel', `<form class="stack" data-form="newFood">${note ? `<p class="note">${esc(note)}</p>` : ''}
+    <label>Name<input name="name" required maxlength="80" autocomplete="off" value="${esc(draft.name || '')}"></label>
+    <div class="row2"><label>Angaben je<select name="unit"><option value="g">100 g</option><option value="ml" ${draft.unit === 'ml' ? 'selected' : ''}>100 ml</option></select></label>${f('kcal', 'Kalorien (kcal)', true)}</div>
     <div class="row2">${f('p', 'Eiweiß (g)')}${f('c', 'Kohlenh. (g)')}${f('f', 'Fett (g)')}</div>
-    <label>Ein Stück oder eine Portion wiegt (g oder ml)<input name="portion" inputmode="decimal" placeholder="100" autocomplete="off"></label>
-    <p class="err" hidden></p><button class="btn wide">Anlegen</button></form>`);
-  $('input', sheet).focus();
+    <label>Ein Stück oder eine Portion wiegt (g oder ml)<input name="portion" inputmode="decimal" placeholder="100" autocomplete="off" value="${val(draft.portion)}"></label>
+    ${draft.code ? `<p class="small muted num">Barcode ${esc(draft.code)} wird gespeichert. Beim nächsten Scan erkennt die App das Produkt sofort.</p>` : ''}
+    <p class="err" hidden></p><button class="btn wide">${draft.edit ? 'Speichern' : 'Anlegen'}</button></form>`);
+  if (!note) $('input', sheet).focus();
 }
+
+/* Scanner */
+let camera = null;
+function stopScan() { camera?.stop(); camera = null; }
+function scanSheet() {
+  openSheet('Barcode scannen', `<div class="stack"><div class="cam" id="cam"><video playsinline muted autoplay aria-label="Kamerabild"></video><i></i></div>
+    <p id="camMsg" role="status" class="center">Kamera wird gestartet …</p>
+    <button class="btn quiet wide" data-act="torch" id="torch" aria-pressed="false" hidden>Licht einschalten</button>
+    <form data-form="code"><label>Oder Nummer unter dem Barcode eintippen<span class="searchbar" style="margin:6px 0 0"><input name="code" inputmode="numeric" autocomplete="off" maxlength="20" style="margin:0"><button class="btn">Suchen</button></span></label><p class="err" hidden></p></form>
+    <button class="btn text" data-act="photo">Foto vom Barcode auswählen</button><input type="file" id="photo" accept="image/*" hidden>
+    <p class="small muted">Zum Nachschlagen wird nur die Nummer an Open Food Facts geschickt, nichts über dich.</p></div>`);
+  beginScan();
+}
+function beginScan() {
+  const box = $('#cam'), msg = $('#camMsg');
+  stopScan();
+  box.hidden = false;
+  msg.textContent = 'Kamera wird gestartet …';
+  camera = startCamera($('video', box), {
+    onReady: (torch) => { msg.textContent = 'Halte den Barcode in den Rahmen.'; $('#torch').hidden = !torch; },
+    onCode: (code) => { navigator.vibrate?.(60); findProduct(code); },
+    onError: (e) => { box.hidden = true; $('#torch').hidden = true; msg.textContent = cameraError(e); },
+  });
+}
+let search = 0; // nur die neueste Suche darf noch etwas anzeigen
+async function findProduct(code) {
+  const show = (found) => { Object.assign(pick, { amount: undefined, piece: undefined, note: '' }, found); amountSheet(); };
+  const known = state.customFoods.find((f) => f.code === code);
+  if (known) { // wie beim letzten Mal
+    const last = L.suggestions(state.log, pick.meal, day).used.find((e) => e.food.name === known.name);
+    return show({ food: known, ...(last && { amount: last.amount, piece: last.piece }) });
+  }
+  const mine = ++search;
+  openSheet('Produkt wird gesucht', `<p class="center num muted" role="status" style="padding:24px 0">${esc(code)}</p>`);
+  const live = () => mine === search && sheet.open && !!$('[data-search]', sheet); // Blatt noch offen und nichts anderes geöffnet
+  $('p', sheet).dataset.search = '1';
+  let r;
+  try { r = await lookup(code); } catch {
+    if (!live()) return;
+    pick.code = code;
+    return openSheet('Keine Verbindung', `<p style="margin-bottom:20px">Open Food Facts ist gerade nicht erreichbar. Prüfe dein Internet und versuche es noch einmal.</p>
+      <div class="stack"><button class="btn wide" data-act="retryCode">Nochmal versuchen</button><button class="btn quiet wide" data-act="ownCode">Selbst anlegen</button></div>`);
+  }
+  if (!live()) return;
+  if (!r) return newFoodSheet({ code }, isStoreCode(code) ? 'Diese Nummer vergibt der Laden selbst, zum Beispiel für abgewogene Ware. Lege das Produkt einmal selbst an.' : 'Dieses Produkt steht nicht in der Datenbank. Übertrage die Werte einmal von der Packung.');
+  const { food } = r;
+  if (!r.complete) {
+    const n = (k) => food[k] || undefined; // fehlende Werte leer lassen statt 0 zu behaupten
+    return newFoodSheet({ ...food, off: undefined, kcal: n('kcal'), p: n('p'), c: n('c'), f: n('f') }, 'In der Datenbank fehlen Angaben zu diesem Produkt. Ergänze sie von der Packung.');
+  }
+  // Gleicher Name, anderes Produkt: unterscheidbar machen, sonst würde eins das andere ersetzen.
+  if ([...FOODS, ...state.customFoods].some((f) => f.name === food.name)) food.name = `${food.name.slice(0, 66)} ${food.pack ? `${fmt(food.pack, 1)} ${food.unit}` : code.slice(-4)}`;
+  show({ food, note: r.doubt === null ? '' : `Bitte prüfen: Die Makros ergeben rund ${fmt(r.doubt)} kcal je 100 ${food.unit}, angegeben sind ${fmt(food.kcal)}.` });
+}
+
 function exResults(q) {
   const all = [...new Set([...state.customExercises, ...EXERCISES])];
   const ql = q.trim().toLowerCase(), hits = all.filter((n) => n.toLowerCase().includes(ql));
@@ -465,7 +533,12 @@ const ACT = {
     removable('log', `${MEALS[+d.meal]} übernommen`, () => { state.log[day] = [...(state.log[day] || []), ...add]; });
   },
   editEntry: (d) => { const e = state.log[day].find((x) => x.id === d.id); pick = { ...e }; amountSheet(); },
-  chooseFood: (d) => { Object.assign(pick, { piece: undefined, amount: undefined }, pick.hits[+d.i]); amountSheet(); },
+  scan: scanSheet,
+  torch: (d, b) => { const on = b.getAttribute('aria-pressed') !== 'true'; camera?.torch(on); b.setAttribute('aria-pressed', on); b.textContent = on ? 'Licht ausschalten' : 'Licht einschalten'; },
+  photo: () => $('#photo').click(),
+  retryCode: () => findProduct(pick.code), ownCode: () => newFoodSheet({ code: pick.code }),
+  editFood: () => newFoodSheet({ ...pick.food, edit: pick.food.name }),
+  chooseFood: (d) => { Object.assign(pick, { piece: undefined, amount: undefined, note: '' }, pick.hits[+d.i]); amountSheet(); },
   quickAdd: (d, b) => {
     const { food, amount, piece } = pick.hits[+d.i];
     removable('log', `${food.name} hinzugefügt`, () => { (state.log[day] ||= []).push({ id: uid(), meal: pick.meal, food, amount, ...(piece && { piece }) }); });
@@ -475,7 +548,7 @@ const ACT = {
   measure: (d) => setPiece({ ...pick.measures[+d.i], n: pick.piece?.n ?? 1 }),
   count: (d) => setPiece({ ...(pick.piece || defaultMeasure(pick.measures)), n: +d.n }),
   step: (d) => setPiece(pick.piece ? { ...pick.piece, n: Math.min(99, pick.piece.n + +d.d) } : { ...defaultMeasure(pick.measures), n: 1 }),
-  newFood: () => { pick.q = $('#q').value.trim(); newFoodSheet(); },
+  newFood: () => newFoodSheet({ name: $('#q').value.trim() }),
   delEntry: () => { closeSheet(); removable('log', `${pick.food.name} gelöscht`, () => { state.log[day] = state.log[day].filter((e) => e.id !== pick.id); }); },
   foodToShop: () => {
     const { food } = pick, name = food.name.replace(/, (roh|gekocht|gebraten)$/, '');
@@ -584,22 +657,30 @@ const FORM = {
     const list = (state.log[day] ||= []), data = { food: pick.food, amount, ...(pick.piece && { piece: pick.piece }) };
     if (pick.id) state.log[day] = list.map((e) => (e.id === pick.id ? { id: e.id, meal: e.meal, ...data } : e));
     else list.push({ id: uid(), meal: pick.meal, ...data });
+    // Gescannte Produkte merken: dann sind sie auch ohne Internet und über die Suche da.
+    if (pick.food.code && !state.customFoods.some((x) => x.code === pick.food.code)) state.customFoods = [pick.food, ...state.customFoods];
     closeSheet(); commit();
   },
+  code: (f) => {
+    const code = cleanCode(f.elements.code.value);
+    if (!code) return fail(f, 'Diese Nummer stimmt nicht. Sie hat 8, 12 oder 13 Ziffern. Bitte vergleiche sie mit der Packung.');
+    findProduct(code);
+  },
   newFood: (f) => {
+    const draft = pick.draft || {};
     const v = (n) => (f[n].value.trim() ? L.num(f[n].value) : 0);
-    const food = { name: f.elements.name.value.trim(), unit: f.unit.value, kcal: v('kcal'), p: v('p'), c: v('c'), f: v('f'), portion: v('portion') || 100 };
+    const food = { name: f.elements.name.value.trim(), unit: f.unit.value, kcal: v('kcal'), p: v('p'), c: v('c'), f: v('f'), portion: v('portion') || 100, ...(draft.code && { code: draft.code }), ...(draft.pack && { pack: draft.pack }) };
     const bad = !food.name ? 'Bitte gib einen Namen ein.' : [...L.NUTRIENTS, 'portion'].some((k) => !(food[k] >= 0)) ? 'Bitte nur Zahlen ab 0 eintragen.'
-      : food.p + food.c + food.f > 105 && food.unit === 'g' ? 'Protein, Kohlenhydrate und Fett ergeben mehr als 100 g. Bitte prüfe die Werte je 100 g.' : '';
+      : food.p + food.c + food.f > 105 && food.unit === 'g' ? 'Eiweiß, Kohlenhydrate und Fett ergeben mehr als 100 g. Bitte prüfe die Werte je 100 g.' : '';
     if (bad) return fail(f, bad);
     // Passen Kalorien und Makros nicht zusammen, einmal nachfragen; gleiche Werte noch einmal senden bestätigt.
     const sig = JSON.stringify(food);
     if (!P.macrosFit(food) && f.dataset.ok !== sig) {
       f.dataset.ok = sig;
-      return fail(f, `Die Makros ergeben rund ${fmt(P.macroKcal(food))} kcal, angegeben sind ${fmt(food.kcal)}. Prüfe die Packung. Wenn es stimmt, tippe noch einmal auf „Anlegen“.`);
+      return fail(f, `Die Makros ergeben rund ${fmt(P.macroKcal(food))} kcal, angegeben sind ${fmt(food.kcal)}. Prüfe die Packung. Wenn es stimmt, tippe noch einmal auf „${draft.edit ? 'Speichern' : 'Anlegen'}“.`);
     }
-    state.customFoods = [food, ...state.customFoods.filter((x) => x.name !== food.name)];
-    save(); Object.assign(pick, { food, amount: undefined, piece: undefined }); amountSheet();
+    state.customFoods = [food, ...state.customFoods.filter((x) => x.name !== food.name && x.name !== draft.edit && !(food.code && x.code === food.code))];
+    save(); Object.assign(pick, { food, note: '', ...(!draft.edit && { amount: undefined, piece: undefined }) }); amountSheet();
   },
 };
 
@@ -629,6 +710,16 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('focusin', (e) => { if (e.target.name === 'amount') e.target.select(); });
 document.addEventListener('change', async (e) => {
+  if (e.target.id === 'photo' && e.target.files[0]) {
+    const msg = $('#camMsg'), file = e.target.files[0];
+    e.target.value = '';
+    msg.textContent = 'Foto wird gelesen …';
+    const code = await scanPhoto(file).catch(() => null);
+    if (!msg.isConnected) return;
+    if (code) return findProduct(code);
+    msg.textContent = 'Auf dem Foto ist kein Barcode zu erkennen. Fotografiere ihn gerade, scharf und möglichst groß.';
+    return;
+  }
   if (e.target.id !== 'file' || !e.target.files[0]) return;
   try {
     const next = L.normalize(JSON.parse(await e.target.files[0].text())), before = state;
@@ -652,6 +743,7 @@ document.addEventListener('pointermove', hover);
 document.addEventListener('pointerdown', hover);
 // Offene App über Mitternacht oder in zwei Tabs aktuell halten.
 document.addEventListener('visibilitychange', () => {
+  if ($('#cam')) { if (document.hidden) stopScan(); else if (!camera && !$('#cam').hidden) beginScan(); } // Kamera nie im Hintergrund laufen lassen
   const now = L.dateKey();
   if (document.hidden || now === today) return;
   if (day === today) day = now;

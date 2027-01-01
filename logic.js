@@ -130,7 +130,8 @@ export const normalize = (raw) => {
   const opt = (v) => (v === null || v === undefined || v === '' ? null : n(v));
   const s = (v) => String(v ?? '');
   const isDay = (k) => /^\d{4}-\d{2}-\d{2}$/.test(k);
-  const food = (x) => ({ name: s(x.name), kcal: n(x.kcal), p: n(x.p), c: n(x.c), f: n(x.f), portion: n(x.portion) || 100, unit: x.unit === 'ml' ? 'ml' : 'g' });
+  const food = (x) => ({ name: s(x.name), kcal: n(x.kcal), p: n(x.p), c: n(x.c), f: n(x.f), portion: n(x.portion) || 100, unit: x.unit === 'ml' ? 'ml' : 'g',
+    ...(/^\d{8}(\d{5})?$/.test(x.code) && { code: s(x.code) }), ...(x.off === true && { off: true }), ...(Number(x.pack) > 0 && { pack: Number(x.pack) }) });
   const piece = (x) => (x && typeof x === 'object' && Number(x.g) > 0 && Number(x.n) > 0
     ? { piece: { one: s(x.one), many: s(x.many), size: s(x.size), g: Number(x.g), n: Number(x.n) } } : {});
   const workout = (w) => ({
