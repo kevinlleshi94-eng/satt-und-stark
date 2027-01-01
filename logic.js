@@ -1,0 +1,149 @@
+// Reine Rechenlogik ohne Oberfläche – wird von app.js und den Tests benutzt.
+export const NUTRIENTS = ['kcal', 'p', 'c', 'f'];
+
+export const dateKey = (d = new Date()) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+export const parseKey = (key) => {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(y, m - 1, d, 12);
+};
+
+export const shiftKey = (key, days) => {
+  const d = parseKey(key);
+  d.setDate(d.getDate() + days);
+  return dateKey(d);
+};
+
+// Deutsche Eingaben: "82,5" und "82.5" bedeuten beide 82.5
+export const num = (v) => {
+  const n = parseFloat(String(v ?? '').trim().replace(',', '.'));
+  return Number.isFinite(n) ? n : NaN;
+};
+
+// Nährwerte sind je 100 g bzw. 100 ml gespeichert.
+export const nutritionFor = (food, amount) =>
+  Object.fromEntries(NUTRIENTS.map((k) => [k, (food[k] * amount) / 100]));
+
+export const sumEntries = (entries) =>
+  entries.reduce((sum, e) => {
+    const n = nutritionFor(e.food, e.amount);
+    NUTRIENTS.forEach((k) => (sum[k] += n[k]));
+    return sum;
+  }, { kcal: 0, p: 0, c: 0, f: 0 });
+
+const UNITS = { kg: ['g', 1000], g: ['g', 1], l: ['ml', 1000], ml: ['ml', 1] };
+const WORD_UNITS = {
+  stück: 'Stück', stk: 'Stück', packung: 'Packung', packungen: 'Packung', pck: 'Packung',
+  dose: 'Dose', dosen: 'Dose', flasche: 'Flasche', flaschen: 'Flasche',
+  glas: 'Glas', gläser: 'Glas', bund: 'Bund', becher: 'Becher',
+};
+
+// "1,5 kg Kartoffeln" -> { name: 'Kartoffeln', qty: 1500, unit: 'g' }
+export const parseShopping = (text) => {
+  const clean = text.trim().replace(/\s+/g, ' ')
+    // "Hähnchen 1 kg" genauso lesen wie "1 kg Hähnchen"
+    .replace(/^(\D.*?) (\d+(?:[.,]\d+)?) ?(kg|g|l|ml)$/i, '$2 $3 $1');
+  const m = clean.match(/^(\d+(?:[.,]\d+)?)\s*(?:x\s+)?(.+)$/i);
+  if (!m) return { name: clean, qty: null, unit: '' };
+  const qty = num(m[1]);
+  const rest = m[2];
+  const u = rest.match(/^([a-zäöüß]+)\.?\s+(.+)$/i);
+  if (u) {
+    const key = u[1].toLowerCase();
+    if (Object.hasOwn(UNITS, key)) return { name: u[2], qty: qty * UNITS[key][1], unit: UNITS[key][0] };
+    if (Object.hasOwn(WORD_UNITS, key)) return { name: u[2], qty, unit: WORD_UNITS[key] };
+  }
+  return { name: rest, qty, unit: '' };
+};
+
+// Gleicher Artikel mit gleicher Einheit wird zusammengezählt statt doppelt gelistet.
+export const addShopping = (list, item) => {
+  const same = list.find((x) => !x.done && x.unit === item.unit &&
+    (x.qty === null) === (item.qty === null) &&
+    x.name.toLowerCase() === item.name.toLowerCase());
+  if (!same) return [...list, item];
+  if (item.qty === null) return list;
+  return list.map((x) => (x === same ? { ...x, qty: x.qty + item.qty } : x));
+};
+
+export const fmt = (n, digits = 0) =>
+  n.toLocaleString('de-DE', { maximumFractionDigits: digits });
+
+const PLURALS = { Packung: 'Packungen', Dose: 'Dosen', Flasche: 'Flaschen', Glas: 'Gläser' };
+
+export const formatQty = ({ qty, unit }) => {
+  if (qty === null) return '';
+  if (unit === 'g' && qty >= 1000) return `${fmt(qty / 1000, 2)} kg`;
+  if (unit === 'ml' && qty >= 1000) return `${fmt(qty / 1000, 2)} l`;
+  return `${fmt(qty, 1)} ${(qty !== 1 && PLURALS[unit]) || unit || '×'}`;
+};
+
+export const AISLES = ['Obst & Gemüse', 'Fleisch & Fisch', 'Kühlregal', 'Brot', 'Vorrat', 'Getränke', 'Sonstiges'];
+
+const AISLE_WORDS = [
+  ['Getränke', ['wasser', 'saft', 'cola', 'bier', 'wein', 'kaffee', 'tee', 'limo']],
+  ['Vorrat', ['erdnuss', 'tomatenmark', 'passiert', 'dose', 'reis', 'nudel', 'spaghetti', 'hafer', 'mehl', 'zucker', 'öl', 'linsen', 'kichererbsen', 'bohnen', 'mandel', 'nüsse', 'nuss', 'honig', 'salz', 'pfeffer', 'whey', 'protein', 'müsli', 'schokolade', 'couscous', 'quinoa']],
+  ['Fleisch & Fisch', ['hähnchen', 'huhn', 'pute', 'rind', 'hack', 'schwein', 'lachs', 'thunfisch', 'fisch', 'garnele', 'wurst', 'schinken', 'steak']],
+  ['Kühlregal', ['milch', 'quark', 'joghurt', 'skyr', 'käse', 'butter', 'sahne', 'eier', 'mozzarella', 'feta', 'tofu', 'gouda']],
+  ['Brot', ['brot', 'brötchen', 'toast', 'wrap', 'tortilla']],
+  ['Obst & Gemüse', ['apfel', 'äpfel', 'banane', 'beere', 'orange', 'zitrone', 'traube', 'birne', 'mango', 'avocado', 'tomate', 'gurke', 'paprika', 'brokkoli', 'spinat', 'salat', 'karotte', 'möhre', 'zwiebel', 'knoblauch', 'kartoffel', 'zucchini', 'pilz', 'champignon', 'lauch', 'kohl', 'aubergine', 'obst', 'gemüse']],
+];
+
+export const aisleFor = (name) => {
+  const n = name.toLowerCase();
+  if (/^eis?er?$/.test(n) || n === 'ei') return 'Kühlregal';
+  const hit = AISLE_WORDS.find(([, words]) => words.some((w) => n.includes(w)));
+  return hit ? hit[0] : 'Sonstiges';
+};
+
+export const volume = (workout) =>
+  workout.exercises.reduce((s, ex) => s + ex.sets.reduce((t, x) => t + (x.done ? (x.kg || 0) * (x.reps || 0) : 0), 0), 0);
+
+// Letztes abgeschlossenes Training, in dem die Übung vorkam.
+export const lastSets = (workouts, name) => {
+  const sorted = [...workouts].sort((a, b) => b.start - a.start);
+  for (const w of sorted) {
+    const ex = w.exercises.find((e) => e.name === name);
+    if (ex) return ex.sets;
+  }
+  return null;
+};
+
+// Durchschnitt der Einträge in den 7 Tagen bis einschließlich `key`.
+export const weekAverage = (weights, key) => {
+  const from = shiftKey(key, -6);
+  const vals = Object.entries(weights).filter(([k]) => k >= from && k <= key).map(([, v]) => v);
+  return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+};
+
+export const emptyState = () => ({
+  goals: null, log: {}, customFoods: [], shopping: [], workouts: [], active: null, customExercises: [], weights: {},
+});
+
+// Prüft geladene oder importierte Daten und verwirft, was nicht passt.
+export const normalize = (raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Keine gültige Sicherung');
+  const arr = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+  const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  const n = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0);
+  const opt = (v) => (v === null || v === undefined || v === '' ? null : n(v));
+  const s = (v) => String(v ?? '');
+  const isDay = (k) => /^\d{4}-\d{2}-\d{2}$/.test(k);
+  const food = (x) => ({ name: s(x.name), kcal: n(x.kcal), p: n(x.p), c: n(x.c), f: n(x.f), portion: n(x.portion) || 100, unit: x.unit === 'ml' ? 'ml' : 'g' });
+  const workout = (w) => ({
+    id: s(w.id), start: n(w.start), end: opt(w.end),
+    exercises: arr(w.exercises).map((e) => ({ name: s(e.name), sets: arr(e.sets).map((x) => ({ kg: opt(x.kg), reps: opt(x.reps), done: !!x.done })) })),
+  });
+  return {
+    goals: raw.goals && typeof raw.goals === 'object' ? Object.fromEntries(NUTRIENTS.map((k) => [k, n(raw.goals[k])])) : null,
+    log: Object.fromEntries(Object.entries(obj(raw.log)).filter(([k]) => isDay(k)).map(([k, v]) =>
+      [k, arr(v).filter((e) => e.food).map((e) => ({ id: s(e.id), meal: n(e.meal) % 4, food: food(e.food), amount: n(e.amount) }))])),
+    customFoods: arr(raw.customFoods).map(food),
+    shopping: arr(raw.shopping).map((x) => ({ id: s(x.id), name: s(x.name), qty: opt(x.qty), unit: s(x.unit), aisle: AISLES.includes(x.aisle) ? x.aisle : 'Sonstiges', done: !!x.done })),
+    workouts: arr(raw.workouts).map(workout),
+    active: raw.active ? workout(raw.active) : null,
+    customExercises: (Array.isArray(raw.customExercises) ? raw.customExercises : []).map(s),
+    weights: Object.fromEntries(Object.entries(obj(raw.weights)).filter(([k, v]) => isDay(k) && Number(v) > 0).map(([k, v]) => [k, Number(v)])),
+  };
+};
