@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { FOODS, measuresOf } from '../foods.js';
-import { searchFoods, guessMeasures, onlineHits } from '../search.js';
+import { searchFoods, respell, guessMeasures, onlineHits } from '../search.js';
 import { macroKcal } from '../plan.js';
 
 const BLS = JSON.parse(readFileSync(new URL('../bls.json', import.meta.url))).map(([name, kcal, p, c, f, ml]) => ({ name, kcal, p, c, f, portion: 100, unit: ml ? 'ml' : 'g' }));
@@ -27,4 +27,17 @@ test('Online-Treffer: doppelte und lückenhafte fliegen raus', () => {
   const h = { code: '4061459707205', brands: ['xx:goldahren'], product_name: 'Croissant', nutriments: { 'energy-kcal_100g': 378 } };
   assert.deepEqual(onlineHits([{ ...h, code: '4000417025005', brands: [], nutriments: undefined }, h, { ...h, code: '5449000000996' }, { ...h, code: 'x"y' }]),
     [{ code: h.code, name: 'Croissant', brand: 'Goldahren', kcal: 378 }, { code: '4000417025005', name: 'Croissant', brand: '', kcal: null }]);
+});
+const near = (q) => searchFoods([FOODS.map((food) => ({ food })), BLS.map((food) => ({ food }))], q).near;
+test('Andere Namen und Schreibweisen führen zum selben Lebensmittel', () => {
+  const same = { Hafermilch: /^Haferdrink/, 'hafer drink': /^Haferdrink/, 'Hafer-Drink': /^Haferdrink/, 'hafer milch': /^Haferdrink/, mandelmilch: /^Mandeldrink/, hühnchen: /^Hähnchen/, blaubeeren: /^Heidelbeere/, gummibärchen: /^Fruchtgummi/, tee: /tee \(Getränk\)/, 'cola light': /^Cola.*Süßungsmitteln/,
+    himbeeren: /^Himbeere/, tomate: /^Tomate/, milchkaffee: /^Kaffee.*Milch/, schokocroissant: /^Croissant.*Nougat/, 'energy drink': /^Energydrink/, shrimps: /^Garnele/ };
+  for (const [q, re] of Object.entries(same)) assert.match(find(q)[0] ?? '(nichts)', re, q);
+});
+test('Tippfehler werden erkannt und als ähnlich gekennzeichnet', () => {
+  const typo = { hafermlich: /^Haferdrink/, crossaint: /^Croissant/, mozarella: /^Mozzarella/, jogurt: /oghurt/, yoghurt: /oghurt/, brokoli: /^Bro/, zuchini: /^Zucchini/, avokado: /^Avocado/, erdberen: /^Erdbeer/, hänchen: /^Hähnchen/, cappucino: /^Cappuccino/, 'hänchen brust': /^Hähnchenbrust/, schnizel: /chnitzel/ };
+  for (const [q, re] of Object.entries(typo)) { assert.match(find(q)[0] ?? '(nichts)', re, q); assert.equal(near(q), true, q); }
+  for (const q of ['croissant', 'hafermilch', 'apfel']) assert.equal(near(q), false, q);
+  for (const q of ['xyzxyz', 'big mac', 'snickers']) assert.deepEqual(find(q), [], q); // lieber nichts als Unsinn
+  assert.equal(respell('hafermilch', BLS), 'haferdrink'); assert.equal(respell('mozarella', BLS), 'mozzarella'); assert.equal(respell('skyr', BLS), '');
 });

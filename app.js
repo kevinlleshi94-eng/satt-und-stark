@@ -2,7 +2,7 @@ import * as L from './logic.js';
 import { FOODS, EXERCISES, measuresOf, defaultMeasure } from './foods.js';
 import * as P from './plan.js';
 import { cleanCode, isStoreCode, lookup } from './products.js';
-import { searchFoods, loadBls, blsFoods, searchOnline } from './search.js';
+import { searchFoods, loadBls, blsFoods, searchOnline, respell } from './search.js';
 import { startCamera, scanPhoto, cameraError } from './scan.js';
 
 const { fmt } = L;
@@ -247,19 +247,21 @@ const closeSheet = () => sheet.close();
 sheet.addEventListener('close', () => { stopScan(); document.body.append(toastEl); });
 
 // Treffer: { food } oder, wenn schon einmal gegessen, zusätzlich { amount, piece } vom letzten Mal.
+const brandsButton = (q) => `<button class="btn quiet wide" data-act="source" data-brands="1" style="margin-bottom:12px">„${esc(q)}“ bei Markenprodukten suchen</button>`;
 function foodResults(q) {
   const all = new Map([...FOODS, ...state.customFoods].map((f) => [f.name, f])); // eigene überschreiben gleichnamige
   const { often, recent, used } = L.suggestions(state.log, pick.meal, day);
   const again = (e) => ({ food: all.get(e.food.name) || e.food, amount: e.amount, piece: e.piece });
   const plain = (list) => list.map((food) => ({ food }));
   const own = plain(state.customFoods), basic = plain(FOODS.filter((f) => all.get(f.name) === f));
+  const found = q && searchFoods([used.map(again), own, basic, plain(blsFoods())], q);
   const groups = q
-    ? [['', searchFoods([used.map(again), own, basic, plain(blsFoods())], q)]]
+    ? [[found.near ? `Nichts zu „${esc(q)}“, aber Ähnliches` : '', found]]
     : [[`Häufig: ${MEALS[pick.meal]}`, often.map(again)], ['Zuletzt verwendet', recent.map(again)], [used.length ? 'Grundnahrungsmittel' : '', [...own, ...basic]]];
   pick.hits = groups.flatMap(([, h]) => h);
   if (!pick.hits.length) {
     const wait = !blsFoods().length && (blsFailed ? 'Die große Datenbank lässt sich gerade nicht laden. Prüfe dein Internet.' : 'Die große Datenbank wird geladen …');
-    return `<p class="muted" style="padding:16px 4px" role="status">${wait || `Nichts gefunden für „${esc(q)}“. Suche bei den Markenprodukten oder lege es selbst an.`}</p>`;
+    return `<p class="muted" style="padding:16px 4px" role="status">${wait || `Nichts gefunden für „${esc(q)}“. Vielleicht ist es ein Markenprodukt?`}</p>${wait ? '' : brandsButton(q)}`;
   }
   let i = -1;
   return groups.filter(([, h]) => h.length).map(([title, hits]) => `${title ? `<h3 class="aisle">${title}</h3>` : ''}<ul class="list results">${hits.map((h) => {
@@ -269,7 +271,7 @@ function foodResults(q) {
       <span class="num muted small">${fmt(L.nutritionFor(food, h.amount).kcal)} kcal</span></button>${iconBtn('quickAdd', 'plus', `${food.name}, ${L.amountText(h)}, direkt hinzufügen`, `data-i="${i}"`)}</li>`
       : `<li><button class="entry" data-act="chooseFood" data-i="${i}"><span>${esc(food.name)}<small class="num">${fmt(food.p, 1)} g Eiweiß</small></span>
       <span class="num muted small">${fmt(food.kcal)} kcal / 100 ${food.unit}</span></button></li>`;
-  }).join('')}</ul>`).join('');
+  }).join('')}</ul>`).join('') + (found?.near ? brandsButton(q) : '');
 }
 const SOURCE = `<details class="small muted source"><summary>Woher stammen die Nährwerte?</summary><p>Max Rubner-Institut (2025): Bundeslebensmittelschlüssel (BLS), Version 4.0 – Deutsche Nährstoffdatenbank. Karlsruhe. <a href="https://doi.org/10.25826/Data20251217-134202-0" target="_blank" rel="noopener noreferrer">DOI: 10.25826/Data20251217-134202-0</a>, Lizenz <a href="https://creativecommons.org/licenses/by/4.0/deed.de" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. Gekürzt und gerundet. Stückgewichte und die Grundnahrungsmittel sind Durchschnittswerte.</p></details>`;
 let blsFailed = false;
@@ -300,7 +302,7 @@ async function findBrands(q) {
   const mine = ++brandSearch;
   let html;
   try {
-    const hits = await searchOnline(q);
+    const hits = await searchOnline(q, respell(q, [...FOODS, ...blsFoods()]));
     brandCache.set(q.toLowerCase(), hits);
     html = brandResults(hits, q);
   } catch { html = `<p class="muted" style="padding:16px 4px" role="status">Open Food Facts ist gerade nicht erreichbar. Warte kurz oder prüfe dein Internet.</p><button class="btn quiet wide" data-act="source" data-brands="1" style="margin-bottom:12px">Nochmal versuchen</button>`; }
@@ -660,7 +662,7 @@ const ACT = {
   source: (d, b) => {
     pick.brands = !!d.brands;
     sheet.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-pressed', !!x.dataset.brands === pick.brands));
-    showResults();
+    showResults(); sheet.scrollTop = 0;
   },
   brandFood: (d) => findProduct(d.code),
   newFood: () => newFoodSheet({ name: $('#q').value.trim() }),
