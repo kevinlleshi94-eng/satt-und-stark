@@ -2,6 +2,7 @@ import * as L from './logic.js';
 import { FOODS, EXERCISES, measuresOf, defaultMeasure } from './foods.js';
 import * as P from './plan.js';
 import { cleanCode, isStoreCode, lookup } from './products.js';
+import { searchFoods, loadBls, blsFoods, searchOnline } from './search.js';
 import { startCamera, scanPhoto, cameraError } from './scan.js';
 
 const { fmt } = L;
@@ -14,6 +15,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
 const PATHS = {
+  down: 'M6 9l6 6 6-6',
   essen: 'M5 3v6a3 3 0 0 0 6 0V3M8 3v18M19 21V3c-3 1-4 4-4 7v3h4',
   einkauf: 'M3 4h2l2.5 11h10L20 7H6M9 20h.01M17 20h.01',
   training: 'M7 7v10M17 7v10M4 9.5v5M20 9.5v5M7 12h10',
@@ -246,18 +248,19 @@ sheet.addEventListener('close', () => { stopScan(); document.body.append(toastEl
 
 // Treffer: { food } oder, wenn schon einmal gegessen, zusätzlich { amount, piece } vom letzten Mal.
 function foodResults(q) {
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const all = new Map([...FOODS, ...state.customFoods].map((f) => [f.name, f])); // eigene überschreiben gleichnamige
   const { often, recent, used } = L.suggestions(state.log, pick.meal, day);
   const again = (e) => ({ food: all.get(e.food.name) || e.food, amount: e.amount, piece: e.piece });
-  const usedNames = new Set(used.map((e) => e.food.name));
-  const plain = (skip) => [...state.customFoods, ...FOODS.filter((f) => all.get(f.name) === f)].filter((f) => !skip.has(f.name)).map((food) => ({ food }));
-  const groups = words.length
-    ? [['', [...used.map(again), ...plain(usedNames)]
-      .map((h) => ({ ...h, rank: L.searchRank(h.food.name, words) })).filter((h) => h.rank < 9).sort((x, y) => x.rank - y.rank).slice(0, 60)]]
-    : [[`Häufig: ${MEALS[pick.meal]}`, often.map(again)], ['Zuletzt verwendet', recent.map(again)], [used.length ? 'Alle Lebensmittel' : '', plain(new Set())]];
+  const plain = (list) => list.map((food) => ({ food }));
+  const own = plain(state.customFoods), basic = plain(FOODS.filter((f) => all.get(f.name) === f));
+  const groups = q
+    ? [['', searchFoods([used.map(again), own, basic, plain(blsFoods())], q)]]
+    : [[`Häufig: ${MEALS[pick.meal]}`, often.map(again)], ['Zuletzt verwendet', recent.map(again)], [used.length ? 'Grundnahrungsmittel' : '', [...own, ...basic]]];
   pick.hits = groups.flatMap(([, h]) => h);
-  if (!pick.hits.length) return `<p class="muted" style="padding:16px 4px">Nichts gefunden für „${esc(q)}“. Lege es mit den Werten von der Packung selbst an.</p>`;
+  if (!pick.hits.length) {
+    const wait = !blsFoods().length && (blsFailed ? 'Die große Datenbank lässt sich gerade nicht laden. Prüfe dein Internet.' : 'Die große Datenbank wird geladen …');
+    return `<p class="muted" style="padding:16px 4px" role="status">${wait || `Nichts gefunden für „${esc(q)}“. Suche bei den Markenprodukten oder lege es selbst an.`}</p>`;
+  }
   let i = -1;
   return groups.filter(([, h]) => h.length).map(([title, hits]) => `${title ? `<h3 class="aisle">${title}</h3>` : ''}<ul class="list results">${hits.map((h) => {
     i++;
@@ -268,35 +271,141 @@ function foodResults(q) {
       <span class="num muted small">${fmt(food.kcal)} kcal / 100 ${food.unit}</span></button></li>`;
   }).join('')}</ul>`).join('');
 }
+const SOURCE = `<details class="small muted source"><summary>Woher stammen die Nährwerte?</summary><p>Max Rubner-Institut (2025): Bundeslebensmittelschlüssel (BLS), Version 4.0 – Deutsche Nährstoffdatenbank. Karlsruhe. <a href="https://doi.org/10.25826/Data20251217-134202-0" target="_blank" rel="noopener noreferrer">DOI: 10.25826/Data20251217-134202-0</a>, Lizenz <a href="https://creativecommons.org/licenses/by/4.0/deed.de" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. Gekürzt und gerundet. Stückgewichte und die Grundnahrungsmittel sind Durchschnittswerte.</p></details>`;
+let blsFailed = false;
 function searchSheet(q = '') {
+  pick.brands = false;
   openSheet(MEALS[pick.meal], `<div class="searchbar"><input type="search" id="q" aria-label="Lebensmittel suchen" placeholder="Lebensmittel suchen" autocomplete="off" value="${esc(q)}">
       <button class="btn" data-act="scan">${ic('scan')}Scannen</button></div>
-    <div id="res">${foodResults(q)}</div><button class="btn quiet wide" data-act="newFood">${ic('plus')}Eigenes Lebensmittel</button>`, true);
+    <div class="tabs"><button data-act="source" aria-pressed="true">Lebensmittel</button><button data-act="source" data-brands="1" aria-pressed="false">Markenprodukte</button></div>
+    <div id="res">${foodResults(q)}</div><button class="btn quiet wide" data-act="newFood">${ic('plus')}Eigenes Lebensmittel</button>${SOURCE}`, true);
   // Gibt es Vorschläge, soll die Tastatur sie nicht verdecken.
   if (!pick.hits[0]?.amount) $('#q').focus();
+  if (!blsFoods().length) loadBls().then(() => { blsFailed = false; }, () => { blsFailed = true; }).then(() => { if ($('#q') && !pick.brands) showResults(); });
 }
+function showResults() {
+  const q = $('#q').value.trim();
+  clearTimeout(brandTimer);
+  if (!pick.brands) { $('#res').innerHTML = foodResults(q); return; }
+  brandSearch++;
+  if (q.length < 2) { $('#res').innerHTML = '<p class="muted" style="padding:16px 4px">Gib einen Namen oder eine Marke ein, zum Beispiel „Skyr“. Dein Suchwort wird dafür an Open Food Facts geschickt, sonst nichts.</p>'; return; }
+  const known = brandCache.get(q.toLowerCase());
+  if (known) { $('#res').innerHTML = brandResults(known, q); return; }
+  $('#res').innerHTML = '<p class="muted" style="padding:16px 4px" role="status">Markenprodukte werden gesucht …</p>';
+  brandTimer = setTimeout(() => findBrands(q), 700); // erst suchen, wenn das Tippen pausiert
+}
+let brandTimer, brandSearch = 0;
+const brandCache = new Map();
+async function findBrands(q) {
+  const mine = ++brandSearch;
+  let html;
+  try {
+    const hits = await searchOnline(q);
+    brandCache.set(q.toLowerCase(), hits);
+    html = brandResults(hits, q);
+  } catch { html = `<p class="muted" style="padding:16px 4px" role="status">Open Food Facts ist gerade nicht erreichbar. Warte kurz oder prüfe dein Internet.</p><button class="btn quiet wide" data-act="source" data-brands="1" style="margin-bottom:12px">Nochmal versuchen</button>`; }
+  if (mine === brandSearch && pick?.brands && $('#res')) $('#res').innerHTML = html;
+}
+const brandResults = (hits, q) => (hits.length ? `<ul class="list results">${hits.map((h) => `<li><button class="entry" data-act="brandFood" data-code="${esc(h.code)}"><span>${esc(h.name)}${h.brand ? `<small>${esc(h.brand)}</small>` : ''}</span>
+      <span class="num muted small">${h.kcal === null ? '' : `${fmt(h.kcal)} kcal / 100`}</span></button></li>`).join('')}</ul><p class="small muted" style="margin:0 4px 12px">Quelle: Open Food Facts, ohne Gewähr</p>`
+  : `<p class="muted" style="padding:16px 4px" role="status">Keine Markenprodukte gefunden für „${esc(q)}“. Versuche ein einzelnes Wort oder scanne den Barcode.</p>`);
 function facts(food, amount) {
   const n = L.nutritionFor(food, amount > 0 ? amount : 0);
   return `<div><span class="small muted">kcal</span><strong>${fmt(n.kcal)}</strong></div>` + [['p', 'Eiweiß'], ['c', 'Kohlenh.'], ['f', 'Fett']].map(([k, t]) => `<div><span class="small muted"><i class="dot" style="--col:var(--${k})"></i>${t}</span><strong>${fmt(n[k], 1)} g</strong></div>`).join('');
 }
 // Menge als Gramm oder Stück; beides bleibt gekoppelt. pick.piece ist leer, sobald Gramm getippt werden.
-function pieceBox() {
-  const list = pick.measures, p = pick.piece, cur = p && list.findIndex((m) => m.one === p.one && m.size === p.size);
-  const label = (m) => `${m.size ? m.size[0].toUpperCase() + m.size.slice(1) : m.one[0].toUpperCase() + m.one.slice(1)}<small>${fmt(m.g, 1)} ${pick.food.unit}</small>`;
-  return `<div class="chips">${list.map((m, i) => `<button type="button" data-act="measure" data-i="${i}" aria-pressed="${cur === i}">${label(m)}</button>`).join('')}</div>
-    <div class="stepper"><button type="button" data-act="step" data-d="-1" aria-label="Eins weniger" ${p && p.n > 1.005 ? '' : 'disabled'}>${ic('minus')}</button>
-      <strong class="num" aria-live="polite">${p ? esc(L.pieceText(p)) : 'Nach Gewicht'}</strong>
-      <button type="button" data-act="step" data-d="1" aria-label="Eins mehr">${ic('plus')}</button></div>
-    <div class="chips fr" role="group" aria-label="Anzahl">${[...L.FRACTIONS, [1, '1'], [2, '2'], [3, '3']].map(([v, t]) => `<button type="button" data-act="count" data-n="${v}" aria-pressed="${!!p && Math.abs(p.n - v) < 0.005}">${t}</button>`).join('')}</div>`;
+/* Drehrad: ganze Zahl, Bruchteil, Maß. Bei „Gramm“ nur die Zahl in 5er-Schritten. */
+const ROW = 40, WHOLE = ['–', ...Array.from({ length: 30 }, (_, i) => i + 1)], GRAMS = ['–', ...Array.from({ length: 200 }, (_, i) => (i + 1) * 5)];
+const PARTS = [[0, '-'], ...L.FRACTIONS];
+const measureText = (m, unit) => `${m.one[0].toUpperCase()}${m.one.slice(1)}${m.size ? `, ${m.size === 'mittel' ? 'mittelgroß' : m.size}` : ''} (${fmt(m.g, 1)} ${unit})`;
+const unitName = () => (pick.food.unit === 'ml' ? 'Milliliter' : 'Gramm');
+const unitTexts = () => [...pick.measures.map((m) => measureText(m, pick.food.unit)), unitName()];
+const unitIndex = () => { const p = pick.piece, i = p ? pick.measures.findIndex((m) => m.one === p.one && m.size === p.size) : -1; return i < 0 ? pick.measures.length : i; };
+const wheel = (col, label, items) => `<div class="wheel" data-col="${col}" tabindex="0" role="spinbutton" aria-label="${label}">${items.map((t, i) => `<div data-act="wheelTo" data-i="${i}"><span>${esc(t)}</span></div>`).join('')}</div>`;
+const wheels = () => `${wheel('whole', 'Anzahl', pick.piece ? WHOLE : GRAMS)}${pick.piece ? wheel('part', 'Bruchteil', PARTS.map(([, t]) => t)) : ''}${wheel('unit', 'Maß', unitTexts())}`;
+const wheelEl = (col) => $(`.wheel[data-col=${col}]`, sheet);
+const countText = () => (pick.piece ? fracText0(pick.piece.n) : inputNum(pick.amount));
+const fracText0 = (n) => (n > 0 ? L.fracText(n) : '0');
+// Rundung wie auf einer Trommel: weiter entfernte Zeilen kippen nach hinten
+function bend(el) {
+  const at = el.scrollTop / ROW, mid = Math.round(at);
+  for (let i = Math.max(0, mid - 4); i <= Math.min(el.children.length - 1, mid + 4); i++) {
+    const d = i - at, a = Math.min(Math.abs(d), 3);
+    el.children[i].firstChild.style.cssText = `transform:perspective(320px) translateY(${(-d * a * 3).toFixed(1)}px) rotateX(${(-d * 24).toFixed(1)}deg);opacity:${Math.max(0, 1 - a * 0.34).toFixed(2)}`;
+  }
 }
-function setPiece(piece) {
-  pick.piece = piece;
-  const amount = L.pieceGrams(piece);
-  $('[name=amount]', sheet).value = inputNum(amount);
-  $('#facts').innerHTML = facts(pick.food, amount);
-  $('#pieces').innerHTML = pieceBox();
-  $('.err', sheet).hidden = true;
+function turn(col, i, smooth) {
+  const el = wheelEl(col);
+  if (!el) return;
+  if (!smooth) el.dataset.at = i; // selbst gesetzt: kein Dreh des Nutzers
+  el.scrollTo({ top: i * ROW, behavior: smooth && !matchMedia('(prefers-reduced-motion:reduce)').matches ? 'smooth' : 'instant' });
+  label(el, i); bend(el);
 }
+const label = (el, i) => { el.setAttribute('aria-valuenow', i); el.setAttribute('aria-valuemin', 0); el.setAttribute('aria-valuemax', el.children.length - 1); el.setAttribute('aria-valuetext', el.children[i].textContent.replace(/^[–-]$/, 'keine')); };
+// Stellt die Räder auf den gewählten Wert; krumme Werte (118 g) bleiben erhalten, das Rad zeigt den nächsten.
+function alignWheels() {
+  const n = pick.piece ? pick.piece.n : pick.amount;
+  if (pick.piece) {
+    const whole = Math.floor(n + 0.005), part = PARTS.findIndex(([v]) => Math.abs(v - (n - whole)) < 0.005);
+    turn('whole', Math.min(WHOLE.length - 1, whole)); turn('part', Math.max(0, part));
+  } else turn('whole', Math.min(GRAMS.length - 1, Math.round(n / 5)));
+  turn('unit', unitIndex());
+}
+function showAmount(keepField) {
+  if (!keepField) $('[name=amount]', sheet).value = countText();
+  $('#unit').textContent = unitTexts()[unitIndex()];
+  $('#facts').innerHTML = facts(pick.food, pick.amount);
+  $('#addBtn').disabled = !(pick.amount > 0);
+}
+function setCount(n) {
+  if (pick.piece) { pick.piece = { ...pick.piece, n }; pick.amount = L.pieceGrams(pick.piece); } else pick.amount = n;
+}
+function setUnit(i) {
+  const m = pick.measures[i], grams = pick.amount;
+  const was = !!pick.piece;
+  if (m) {
+    // Von Gramm auf Stück: passt die Menge genau, übernehmen, sonst mit 1 anfangen.
+    const n = was ? pick.piece.n : grams / m.g, exact = PARTS.some(([v]) => Math.abs(n - Math.floor(n + 0.005) - v) < 0.005);
+    pick.piece = { ...m, n: 0 }; setCount(was || (n > 0 && n <= 30 && exact) ? n : 1);
+  } else { pick.piece = undefined; pick.amount = Math.round(grams); }
+  if (was !== !!m) { $('#wheels').innerHTML = wheels(); alignWheels(); }
+  showAmount();
+}
+function wheelMoved(el) {
+  const i = Math.max(0, Math.min(el.children.length - 1, Math.round(el.scrollTop / ROW)));
+  if (+el.dataset.at === i) return;
+  el.dataset.at = i; label(el, i);
+  if (el.dataset.col === 'unit') return setUnit(i);
+  const at = (c) => +(wheelEl(c)?.dataset.at || 0);
+  setCount(pick.piece ? at('whole') + PARTS[at('part')][0] : at('whole') * 5);
+  showAmount();
+}
+const settle = {};
+sheet.addEventListener('scroll', (e) => {
+  const el = e.target;
+  if (!el.classList?.contains('wheel')) return;
+  bend(el);
+  const { col } = el.dataset;
+  clearTimeout(settle[col]);
+  if (col !== 'unit') wheelMoved(el);
+  else settle[col] = setTimeout(() => el.isConnected && wheelMoved(el), 120); // Maß erst übernehmen, wenn das Rad steht
+}, true);
+sheet.addEventListener('keydown', (e) => {
+  const el = e.target;
+  if (!el.classList?.contains('wheel') || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  const last = el.children.length - 1, i = { ArrowUp: +el.dataset.at - 1, ArrowDown: +el.dataset.at + 1, Home: 0, End: last }[e.key];
+  const { col } = el.dataset;
+  el.scrollTo({ top: Math.max(0, Math.min(last, i)) * ROW, behavior: 'instant' });
+  wheelMoved(el); wheelEl(col).focus();
+});
+// „1½“, „½“ oder „1,5“; 0,33 meint ein Drittel
+const parseCount = (t) => {
+  const m = t.trim().match(/^(\d*)\s*([⅛¼⅓½⅔¾])$/);
+  if (m) return +m[1] + L.FRACTIONS.find(([, x]) => x === m[2])[0];
+  const v = L.num(t), whole = Math.floor(v), near = pick.piece && L.FRACTIONS.find(([x]) => Math.abs(v - whole - x) < 0.006);
+  return near ? whole + near[0] : v;
+};
 const inputNum = (v) => fmt(v, 1).replace('.', '');
 function amountSheet() {
   const { food, id } = pick;
@@ -306,15 +415,16 @@ function amountSheet() {
     pick.measures = [own, ...pick.measures.filter((m) => m.one !== own.one || m.size !== own.size)].map(({ n, ...m }) => m);
   }
   if (!pick.amount) { pick.piece = { ...defaultMeasure(pick.measures), n: 1 }; pick.amount = L.pieceGrams(pick.piece); }
-  openSheet(food.name, `<form class="stack" data-form="amount"><div class="amount"><input name="amount" inputmode="decimal" aria-label="Menge in ${food.unit}" value="${inputNum(pick.amount)}" autocomplete="off"><span>${food.unit}</span></div>
-    <div id="pieces" class="stack">${pieceBox()}</div>
-    <div class="panel facts num" id="facts" style="margin:0">${facts(food, pick.amount)}</div>
+  const mine = state.customFoods.some((x) => x.name === food.name);
+  openSheet(food.name, `<form class="stack" data-form="amount"><div class="panel facts num" id="facts" style="margin:0"></div>
     ${pick.note ? `<p class="note">${esc(pick.note)}</p>` : ''}
-    ${food.code || state.customFoods.some((x) => x.name === food.name) ? `<div class="between small" style="margin:0"><span class="muted">${food.off ? '<a href="https://de.openfoodfacts.org/produkt/' + esc(food.code) + '" target="_blank" rel="noopener noreferrer">Open Food Facts</a>, ohne Gewähr' : 'Dein eigenes Lebensmittel'}</span><button type="button" class="btn text" data-act="editFood">Werte ändern</button></div>` : ''}
-    <p class="err" hidden>Bitte gib eine Menge größer als 0 ein.</p>
-    <button class="btn wide">${id ? 'Speichern' : `Zu ${MEALS[pick.meal]} hinzufügen`}</button>
+    <div class="pill"><input name="amount" inputmode="decimal" aria-label="Anzahl oder Menge" autocomplete="off"><button type="button" data-act="toUnit"><span id="unit"></span>${ic('down')}</button></div>
+    <button class="btn wide" id="addBtn">${id ? 'Speichern' : 'Hinzufügen'}</button>
+    <div class="wheels" id="wheels">${wheels()}</div>
+    ${food.code || mine ? `<div class="between small" style="margin:0"><span class="muted">${food.off ? '<a href="https://de.openfoodfacts.org/produkt/' + esc(food.code) + '" target="_blank" rel="noopener noreferrer">Open Food Facts</a>, ohne Gewähr' : 'Dein eigenes Lebensmittel'}</span><button type="button" class="btn text" data-act="editFood">Werte ändern</button></div>` : ''}
     <button type="button" class="btn quiet wide" data-act="foodToShop">Auf die Einkaufsliste</button>
     ${id ? '<button type="button" class="btn danger wide" data-act="delEntry">Eintrag löschen</button>' : ''}</form>`);
+  showAmount(); alignWheels();
 }
 // draft: vorausgefüllte Werte, z. B. aus einem Scan. note: Hinweis, warum das Formular erscheint.
 function newFoodSheet(draft = {}, note = '') {
@@ -545,15 +655,21 @@ const ACT = {
     b.innerHTML = ic('check'); b.classList.add('added');
     setTimeout(() => { b.innerHTML = ic('plus'); b.classList.remove('added'); }, 1200);
   },
-  measure: (d) => setPiece({ ...pick.measures[+d.i], n: pick.piece?.n ?? 1 }),
-  count: (d) => setPiece({ ...(pick.piece || defaultMeasure(pick.measures)), n: +d.n }),
-  step: (d) => setPiece(pick.piece ? { ...pick.piece, n: Math.min(99, pick.piece.n + +d.d) } : { ...defaultMeasure(pick.measures), n: 1 }),
+  wheelTo: (d, b) => turn(b.parentNode.dataset.col, +d.i, true),
+  toUnit: () => wheelEl('unit').focus(),
+  source: (d, b) => {
+    pick.brands = !!d.brands;
+    sheet.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-pressed', !!x.dataset.brands === pick.brands));
+    showResults();
+  },
+  brandFood: (d) => findProduct(d.code),
   newFood: () => newFoodSheet({ name: $('#q').value.trim() }),
   delEntry: () => { closeSheet(); removable('log', `${pick.food.name} gelöscht`, () => { state.log[day] = state.log[day].filter((e) => e.id !== pick.id); }); },
   foodToShop: () => {
-    const { food } = pick, name = food.name.replace(/, (roh|gekocht|gebraten)$/, '');
+    const { food } = pick, bls = blsFoods().some((x) => x.name === food.name);
+    const name = bls ? food.name.replace(/ \(.*?\)/g, '').split(',')[0].split('/')[0].replace(/ (roh|gekocht|gebraten|gegrillt|gebacken|gedünstet|frittiert)\b.*$/, '') : food.name.replace(/, (roh|gekocht|gebraten)$/, '');
     // Gekochtes wiegt anders als das, was man kauft – dann ohne Menge.
-    const cooked = /, (gekocht|gebraten)$/.test(food.name), amount = L.num($('input', sheet).value);
+    const cooked = /[, ](gekocht|gebraten|gegrillt|gebacken|gedünstet|frittiert)\b/.test(food.name), { amount } = pick;
     const item = newShop({ name, qty: cooked || !(amount > 0) ? null : amount, unit: cooked || !(amount > 0) ? '' : food.unit });
     removable('shopping', `${name} steht auf der Einkaufsliste`, () => { state.shopping = L.addShopping(state.shopping, item); });
     closeSheet();
@@ -652,8 +768,10 @@ const FORM = {
     commit(); setupNext();
   },
   amount: (f) => {
-    const amount = L.num(f.amount.value);
-    if (!(amount > 0)) { $('.err', f).hidden = false; return; }
+    const unit = wheelEl('unit');
+    if (unit) wheelMoved(unit); // Rad dreht sich noch: das zählt, was in der Mitte steht
+    const { amount } = pick;
+    if (!(amount > 0)) return;
     const list = (state.log[day] ||= []), data = { food: pick.food, amount, ...(pick.piece && { piece: pick.piece }) };
     if (pick.id) state.log[day] = list.map((e) => (e.id === pick.id ? { id: e.id, meal: e.meal, ...data } : e));
     else list.push({ id: uid(), meal: pick.meal, ...data });
@@ -693,12 +811,12 @@ document.addEventListener('click', (e) => {
 document.addEventListener('submit', (e) => { e.preventDefault(); FORM[e.target.dataset.form](e.target); });
 document.addEventListener('input', (e) => {
   const t = e.target;
-  if (t.id === 'q') $('#res').innerHTML = foodResults(t.value.trim());
+  if (t.id === 'q') showResults();
   else if (t.id === 'exq') $('#exres').innerHTML = exResults(t.value);
   else if (t.name === 'amount') {
-    pick.piece = undefined;
-    $('#facts').innerHTML = facts(pick.food, L.num(t.value));
-    $('#pieces').innerHTML = pieceBox();
+    const v = parseCount(t.value);
+    setCount(v > 0 ? Math.min(v, pick.piece ? 99 : 5000) : 0);
+    showAmount(true); alignWheels();
   }
   else if (t.form?.dataset.form === 'plan') planVerdict();
   else if (t.dataset.set) {
@@ -710,6 +828,7 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('focusin', (e) => { if (e.target.name === 'amount') e.target.select(); });
 document.addEventListener('change', async (e) => {
+  if (e.target.name === 'amount') return showAmount(); // zeigt, was wirklich zählt, z. B. höchstens 99 Stück
   if (e.target.id === 'photo' && e.target.files[0]) {
     const msg = $('#camMsg'), file = e.target.files[0];
     e.target.value = '';

@@ -1,3 +1,5 @@
+import { guessMeasures } from './search.js';
+
 // Ungefähre Durchschnittswerte je 100 g / 100 ml. [Name, kcal, Protein, Kohlenhydrate, Fett, Portion, Einheit]
 const RAW = [
   ['Apfel', 52, 0.3, 11.4, 0.2, 150], ['Banane', 89, 1.1, 20, 0.3, 120], ['Beeren, gemischt', 45, 1, 7, 0.4, 125],
@@ -57,8 +59,13 @@ const PIECES = {
   'Kichererbsen, Dose': [['Dose', 'Dosen', 240]], 'Kidneybohnen, Dose': [['Dose', 'Dosen', 250]], 'Tomaten, passiert': [['Packung', 'Packungen', 500]],
 };
 export const PIECE_NAMES = Object.keys(PIECES);
-export const measuresOf = (food) => (Object.hasOwn(PIECES, food.name) ? PIECES[food.name] : food.pack ? [...(food.portion !== food.pack ? [['Portion', 'Portionen', food.portion]] : []), ['Packung', 'Packungen', food.pack]]
-  : [['Portion', 'Portionen', food.portion]])
-  .map(([one, many, g, size = '']) => ({ one, many, g, size }));
+const asMeasures = (list) => list.map(([one, many, g, size = '']) => ({ one, many, g, size }));
+export const measuresOf = (food) => {
+  if (Object.hasOwn(PIECES, food.name)) return asMeasures(PIECES[food.name]);
+  const portion = ['Portion', 'Portionen', food.portion];
+  if (food.pack) return asMeasures([...(food.portion !== food.pack ? [portion] : []), ['Packung', 'Packungen', food.pack]]);
+  // Eigene Angabe zur Portion geht vor, sonst aus dem Namen ableiten.
+  return (food.portion === 100 && guessMeasures(food)) || asMeasures([portion]);
+};
 // Bei drei Größen ist „mittel“ bzw. „M“ der Normalfall.
 export const defaultMeasure = (list) => list.find((m) => m.size === 'mittel' || m.size === 'M') || list[0];

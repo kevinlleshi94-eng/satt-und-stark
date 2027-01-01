@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { searchFoods } from '../search.js';
 import * as L from '../logic.js';
 import { FOODS, PIECE_NAMES, measuresOf, defaultMeasure } from '../foods.js';
 
 const apple = FOODS[0], [small, mid, big] = measuresOf(apple);
 test('Brüche lesen sich natürlich', () => {
+  assert.equal(L.fracText(1 + 1 / 8), '1⅛');
   assert.deepEqual([1 / 4, 1 / 3, 1 / 2, 2 / 3, 3 / 4, 1, 1.5, 2 + 1 / 3, 12].map(L.fracText), ['¼', '⅓', '½', '⅔', '¾', '1', '1½', '2⅓', '12']);
   assert.equal(L.fracText(1 / 3 + 1 - 1), '⅓');
 });
@@ -47,6 +49,6 @@ test('Stückangabe überlebt Speichern, Ungültiges fällt weg', () => {
   assert.equal('piece' in L.normalize(s).log['2027-01-01'][0], false);
 });
 test('Suche nach „ei“ zeigt Ei vor Reis', () => {
-  const top = (q) => FOODS.map((f) => [L.searchRank(f.name, q.split(' ')), f.name]).filter(([r]) => r < 9).sort((a, b) => a[0] - b[0])[0]?.[1];
-  assert.equal(top('ei'), 'Ei'); assert.equal(top('brot'), 'Vollkornbrot'); assert.equal(top('reis gek'), 'Reis, gekocht'); assert.equal(top('xyz'), undefined);
+  const top = (q) => searchFoods([FOODS.map((food) => ({ food })), []], q)[0]?.food.name;
+  assert.equal(top('ei'), 'Ei'); assert.match(top('brot'), /brot$/); assert.equal(top('reis gek'), 'Reis, gekocht'); assert.equal(top('xyz'), undefined);
 });

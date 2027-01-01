@@ -161,7 +161,7 @@ export const normalize = (raw) => {
 };
 
 /* ---------- Portionen ---------- */
-export const FRACTIONS = [[1 / 4, '¼'], [1 / 3, '⅓'], [1 / 2, '½'], [2 / 3, '⅔'], [3 / 4, '¾']];
+export const FRACTIONS = [[1 / 8, '⅛'], [1 / 4, '¼'], [1 / 3, '⅓'], [1 / 2, '½'], [2 / 3, '⅔'], [3 / 4, '¾']];
 
 // 1.5 -> "1½", 0.3333 -> "⅓"
 export const fracText = (n) => {
@@ -202,13 +202,4 @@ export const suggestions = (log, meal, key, maxOften = 5, maxRecent = 8) => {
   const names = new Set(top.map((e) => e.food.name));
   const used = [...recent.values()];
   return { often: top, recent: used.filter((e) => !names.has(e.food.name)).slice(0, maxRecent), used };
-};
-
-// Treffergüte: 0 = ganzes Wort am Anfang, 1 = Namensanfang, 2 = Wortanfang, 3 = irgendwo, 9 = kein Treffer
-export const searchRank = (name, words) => {
-  const n = name.toLowerCase(), parts = n.split(/[\s,-]+/);
-  if (!words.every((w) => n.includes(w))) return 9;
-  if (parts[0] === words[0]) return 0;
-  if (n.startsWith(words[0])) return 1;
-  return parts.some((p) => p.startsWith(words[0])) ? 2 : 3;
 };
